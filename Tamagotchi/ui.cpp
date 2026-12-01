@@ -7,6 +7,7 @@
 #include <Arduino.h>
 #include <lvgl.h>
 #include <time.h>
+#include <math.h>
 #include "src/sprites/sprites.h"
 
 static Pet *pet;
@@ -122,57 +123,54 @@ static void blink_cb(lv_timer_t *t) {
   }
 }
 
-// ---------------- Дыхание яйца ----------------
-// Второй кадр ("вдох") собирается из спрайта при запуске: дублируем два столбика
-// пикселей по бокам от лапки (+2 пикселя арта в ширину) и убираем одну строку
-// внизу (-1 в высоту, низ остаётся на месте). Пиксели остаются ровными квадратами.
-#define SPR_SCALE 3                       // во сколько раз увеличены спрайты (tools/png2lvgl.py)
-#define SPR_BPP   3                       // LV_IMG_CF_TRUE_COLOR_ALPHA при 16 битах: 2 байта цвета + альфа
-
-static lv_img_dsc_t eggInhale;            // кадр "вдох"
+// ---------------- Дыхание и покачивание яйца ----------------
+// Кадр "вдох" (spr_egg_idle_0_inhale) готовит tools/png2lvgl.py: яйцо чуть шире и ниже.
+// Покачивание — поворот картинки вокруг нижней точки, затухающие колебания.
 static bool breathIn = false;
-
-static void build_inhale_frame(const lv_img_dsc_t *src, lv_img_dsc_t *dst) {
-  const int S = SPR_SCALE;
-  const int W = src->header.w, H = src->header.h;
-  const int OW = W + 2 * S;
-  const int p1 = (W / 3) / S * S;        // где вставить столбики (в пикселях экрана)
-  const int p2 = (2 * W / 3) / S * S;
-  const int q  = (H * 78 / 100) / S * S; // какую строку убрать (белая часть под лапкой)
-
-  size_t size = (size_t)OW * H * SPR_BPP;
-#ifdef ARDUINO
-  uint8_t *out = (uint8_t *)ps_malloc(size);   // кадр живёт в PSRAM
-#else
-  uint8_t *out = (uint8_t *)malloc(size);
-#endif
-  if (!out) { *dst = *src; return; }
-
-  for (int oy = 0; oy < H; oy++) {
-    uint8_t *o = out + (size_t)oy * OW * SPR_BPP;
-    if (oy < S) { memset(o, 0, (size_t)OW * SPR_BPP); continue; }   // сверху пустая строка
-    int sy = (oy < q + S) ? oy - S : oy;
-    const uint8_t *row = src->data + (size_t)sy * W * SPR_BPP;
-    for (int ox = 0; ox < OW; ox++) {
-      int sx = ox;
-      if (ox >= p1) sx -= S;               // повтор столбика слева от p1
-      if (ox >= p2 + S) sx -= S;           // повтор столбика слева от p2
-      memcpy(o + ox * SPR_BPP, row + sx * SPR_BPP, SPR_BPP);
-    }
-  }
-  *dst = *src;
-  dst->header.w = OW;
-  dst->data = out;
-  dst->data_size = size;
-}
+static bool wobbling = false;
+static int  wobbleAmp = 0;                // амплитуда в десятых долях градуса
 
 static void breath_cb(lv_timer_t *t) {
-  if (curStage != STAGE_EGG) return;
+  if (curStage != STAGE_EGG || wobbling) return;
   breathIn = !breathIn;
-  lv_img_set_src(eggImg, breathIn ? &eggInhale : &spr_egg_idle_0);
+  lv_img_set_src(eggImg, breathIn ? &spr_egg_idle_0_inhale : &spr_egg_idle_0);
   // Во сне дышит медленнее. Вдох короче выдоха.
   bool sleeping = pet->state().sleeping;
   lv_timer_set_period(t, breathIn ? (sleeping ? 1600 : 1000) : (sleeping ? 2600 : 1600));
+}
+
+static void wobble_exec(void *, int32_t v) {          // v: 0..1000 — прогресс
+  float t = v / 1000.0f;
+  float a = wobbleAmp * sinf(t * 2.5f * 2 * 3.14159f) * (1.0f - t);
+  lv_img_set_angle(eggImg, (int16_t)a);
+}
+
+static void wobble_ready(lv_anim_t *) {
+  lv_img_set_angle(eggImg, 0);
+  wobbling = false;
+}
+
+static void egg_wobble(bool strong) {
+  if (curStage != STAGE_EGG) return;
+  wobbling = true;
+  breathIn = false;
+  lv_img_set_src(eggImg, &spr_egg_idle_0);
+  lv_img_set_pivot(eggImg, spr_egg_idle_0.header.w / 2, spr_egg_idle_0.header.h - 1);
+  wobbleAmp = strong ? 120 : 70;                         // 12° от касания, 7° само по себе
+  lv_anim_del(eggImg, wobble_exec);
+  lv_anim_t a;
+  lv_anim_init(&a);
+  lv_anim_set_var(&a, eggImg);
+  lv_anim_set_exec_cb(&a, wobble_exec);
+  lv_anim_set_values(&a, 0, 1000);
+  lv_anim_set_time(&a, strong ? 1100 : 1300);
+  lv_anim_set_ready_cb(&a, wobble_ready);
+  lv_anim_start(&a);
+}
+
+static void wobble_timer_cb(lv_timer_t *t) {
+  lv_timer_set_period(t, 6000 + random(9000));         // раз в 6–15 секунд
+  if (curStage == STAGE_EGG && !pet->state().sleeping && !wobbling) egg_wobble(false);
 }
 
 // ---------------- Внешний вид ----------------
@@ -184,7 +182,7 @@ static void apply_stage(PetStage st) {
 
   if (egg) {
     // Яйцо — нарисованный спрайт: тело становится прозрачной "рамкой" под картинку
-    lv_obj_set_size(body, eggInhale.header.w, spr_egg_idle_0.header.h);   // с запасом под "вдох"
+    lv_obj_set_size(body, spr_egg_idle_0_inhale.header.w, spr_egg_idle_0.header.h);   // с запасом под "вдох"
     lv_anim_del(body, anim_translate_y);
     lv_obj_set_style_translate_y(body, 0, 0);
     lv_obj_set_style_bg_opa(body, LV_OPA_TRANSP, 0);
@@ -289,7 +287,7 @@ static void pet_tap_cb(lv_event_t *) {
     snprintf(buf, sizeof(buf), "*crack*  %lu min", (unsigned long)left);
     say(buf);
     audio_play(SFX_TAP);
-    jump();
+    egg_wobble(true);
     return;
   }
   if (pet->pat() == RES_SLEEPING) { say("Zzz..."); return; }
@@ -369,8 +367,10 @@ void ui_init(Pet *p) {
   lv_img_set_src(eggImg, &spr_egg_idle_0);
   lv_obj_align(eggImg, LV_ALIGN_BOTTOM_MID, 0, 0);
   lv_obj_add_flag(eggImg, LV_OBJ_FLAG_HIDDEN);
-  build_inhale_frame(&spr_egg_idle_0, &eggInhale);
+  lv_img_set_antialias(eggImg, false);                 // при повороте пиксели остаются чёткими
+  lv_obj_add_flag(body, LV_OBJ_FLAG_OVERFLOW_VISIBLE); // качаясь, яйцо выходит за рамку тела
   lv_timer_create(breath_cb, 1600, NULL);
+  lv_timer_create(wobble_timer_cb, 8000, NULL);
 
   eyeL   = make_circle(body, 18, 26, C_EYE);
   eyeR   = make_circle(body, 18, 26, C_EYE);

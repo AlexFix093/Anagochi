@@ -17,6 +17,12 @@ import sys
 from PIL import Image
 
 SCALE = 3
+
+# Спрайты, для которых генерируется кадр "вдох" (<имя>_inhale): чуть шире и ниже.
+# Делается на уровне пикселей арта, поэтому пиксели остаются ровными.
+BREATHE = {"egg_idle_0"}
+BREATH_W = 2   # на сколько пикселей арта шире с каждой стороны
+BREATH_H = 1   # на сколько пикселей арта ниже (низ остаётся на месте)
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ART = ROOT / "art"
 OUT = ROOT / "Tamagotchi" / "src" / "sprites"
@@ -27,8 +33,47 @@ def c_name(path: pathlib.Path) -> str:
     return "spr_" + name
 
 
-def convert(png: pathlib.Path) -> str:
-    im = Image.open(png).convert("RGBA")
+def make_inhale(im: Image.Image) -> Image.Image:
+    """Кадр "вдох": каждая строка расширяется внутри своей ширины.
+
+    В строке находим крайние непрозрачные пиксели и вставляем повторы пикселей на 1/4 и 3/4
+    ширины строки. Обводка по краям при этом целиком сдвигается наружу и остаётся гладкой.
+    Узкие строки (крышечка) расширяются меньше. Плюс убираем BREATH_H строк внизу
+    (низ на месте), чтобы яйцо чуть "присело".
+    """
+    w, h = im.size
+    src = im.load()
+    spans = []
+    for y in range(h):
+        xs = [x for x in range(w) if src[x, y][3] >= 128]
+        spans.append((xs[0], xs[-1]) if xs else None)
+    maxspan = max((r - l + 1) for l, r in (s for s in spans if s))
+    ow = w + 2 * BREATH_W
+
+    q = h * 78 // 100
+    rows = [None] * BREATH_H + list(range(q)) + list(range(q + BREATH_H, h))
+    out = Image.new("RGBA", (ow, h), (0, 0, 0, 0))
+    dst = out.load()
+    for oy, sy in enumerate(rows):
+        if sy is None or spans[sy] is None:
+            continue
+        l, r = spans[sy]
+        span = r - l + 1
+        e = round(BREATH_W * span / maxspan)          # насколько расширить каждую сторону
+        p1 = l + span // 4
+        p2 = l + span * 3 // 4
+        line = [src[x, sy] for x in range(w)]
+        line = line[:p1] + [line[p1]] * e + line[p1:p2] + [line[p2]] * e + line[p2:]
+        off = BREATH_W - e                            # центрируем строку в новом холсте
+        for x, px in enumerate(line):
+            if 0 <= x + off < ow:
+                dst[x + off, oy] = px
+    return out
+
+
+def convert(png: pathlib.Path, im: Image.Image = None, name: str = None) -> str:
+    if im is None:
+        im = Image.open(png).convert("RGBA")
     im = im.resize((im.width * SCALE, im.height * SCALE), Image.NEAREST)
     w, h = im.size
     data = bytearray()
@@ -41,7 +86,7 @@ def convert(png: pathlib.Path) -> str:
         c = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
         data += bytes((c & 0xFF, c >> 8, a))
 
-    name = c_name(png)
+    name = name or c_name(png)
     rows = []
     for i in range(0, len(data), 24):
         rows.append("  " + ",".join(f"0x{x:02x}" for x in data[i:i + 24]) + ",")
@@ -75,6 +120,10 @@ def main() -> int:
     for p in pngs:
         names.append(convert(p))
         print(f"  {p.relative_to(ROOT).as_posix()} -> {names[-1]}")
+        if p.stem in BREATHE:
+            inh = make_inhale(Image.open(p).convert("RGBA"))
+            names.append(convert(p, inh, c_name(p) + "_inhale"))
+            print(f"      + {names[-1]}")
     header = ["// Сгенерировано tools/png2lvgl.py — не редактировать вручную",
               "#pragma once", "#include <lvgl.h>", "",
               "#ifdef __cplusplus", 'extern "C" {', "#endif", ""]
