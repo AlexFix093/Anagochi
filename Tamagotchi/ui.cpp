@@ -7,6 +7,7 @@
 #include <Arduino.h>
 #include <lvgl.h>
 #include <time.h>
+#include "src/sprites/sprites.h"
 
 static Pet *pet;
 
@@ -22,6 +23,7 @@ static Pet *pet;
 static lv_obj_t *arcSatiety, *arcFun, *arcHygiene, *arcEnergy;
 static lv_obj_t *lblClock, *lblInfo, *lblBubble, *lblZzz;
 static lv_obj_t *body, *eyeL, *eyeR, *mouth, *cheekL, *cheekR;
+static lv_obj_t *eggImg;   // спрайт яйца (art/egg)
 static lv_timer_t *bubbleTimer;
 static int curStage = -1, curMood = -1;
 static int eyeOpenH = 28;
@@ -123,9 +125,18 @@ static void apply_stage(PetStage st) {
   int sz = sizes[st];
   bool egg = (st == STAGE_EGG);
 
-  lv_obj_set_size(body, sz, egg ? sz * 5 / 4 : sz * 9 / 10);
+  if (egg) {
+    // Яйцо — нарисованный спрайт: тело становится прозрачной "рамкой" под картинку
+    lv_obj_set_size(body, spr_egg_idle_0.header.w, spr_egg_idle_0.header.h);
+    lv_obj_set_style_bg_opa(body, LV_OPA_TRANSP, 0);
+    lv_obj_clear_flag(eggImg, LV_OBJ_FLAG_HIDDEN);
+  } else {
+    lv_obj_set_size(body, sz, sz * 9 / 10);
+    lv_obj_set_style_bg_opa(body, LV_OPA_COVER, 0);
+    lv_obj_add_flag(eggImg, LV_OBJ_FLAG_HIDDEN);
+  }
   lv_obj_set_style_bg_color(body, lv_color_hex(colors[st]), 0);
-  lv_obj_set_style_radius(body, egg ? sz / 2 : sz * 2 / 5, 0);
+  lv_obj_set_style_radius(body, sz * 2 / 5, 0);
   lv_obj_align(body, LV_ALIGN_CENTER, 0, PET_Y);
 
   eyeOpenH = sz / 5;
@@ -293,6 +304,11 @@ void ui_init(Pet *p) {
   lv_obj_add_flag(body, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_set_ext_click_area(body, 20);
   lv_obj_add_event_cb(body, pet_tap_cb, LV_EVENT_CLICKED, NULL);
+
+  eggImg = lv_img_create(body);
+  lv_img_set_src(eggImg, &spr_egg_idle_0);
+  lv_obj_center(eggImg);
+  lv_obj_add_flag(eggImg, LV_OBJ_FLAG_HIDDEN);
 
   eyeL   = make_circle(body, 18, 26, C_EYE);
   eyeR   = make_circle(body, 18, 26, C_EYE);
