@@ -1,0 +1,36 @@
+name: Windows preview
+
+# Собирает AnagochiPreview.exe при каждом изменении кода/спрайтов
+# и кладёт его в релиз "preview" (страница Releases репозитория).
+on:
+  push:
+    branches: [main]
+    paths: ["Tamagotchi/**", "sim/**", "art/**", ".github/workflows/preview.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MinGW
+        run: sudo apt-get update -q && sudo apt-get install -y -q g++-mingw-w64-x86-64
+
+      - name: Get LVGL 8.4.0
+        run: git clone --depth 1 -b v8.4.0 https://github.com/lvgl/lvgl.git "$RUNNER_TEMP/libs/lvgl"
+
+      - name: Build
+        run: LVGL_DIR="$RUNNER_TEMP/libs/lvgl" bash sim/build.sh
+
+      - name: Publish to release "preview"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view preview >/dev/null 2>&1 || \
+            gh release create preview --prerelease --title "Anagochi Preview (Windows)" \
+              --notes "Скачайте AnagochiPreview.exe и запустите. Обновляется автоматически при каждом изменении кода."
+          gh release upload preview build/AnagochiPreview.exe --clobber
