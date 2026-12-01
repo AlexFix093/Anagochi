@@ -1,0 +1,194 @@
+#include "pin_config.h"          // из libraries/Mylibrary (там же XPOWERS_CHIP_AXP2101)
+#include "hal.h"
+#include "config.h"
+#include <Wire.h>
+#include <time.h>
+#include <esp_timer.h>
+#include <lvgl.h>
+#include <Arduino_GFX_Library.h>
+#include <TouchDrvCSTXXX.hpp>
+#include <SensorPCF85063.hpp>
+#include <XPowersLib.h>
+
+// ---------------- Дисплей ----------------
+static Arduino_DataBus *bus = new Arduino_ESP32QSPI(
+  LCD_CS, LCD_SCLK, LCD_SDIO0, LCD_SDIO1, LCD_SDIO2, LCD_SDIO3);
+static Arduino_CO5300 *gfx = new Arduino_CO5300(
+  bus, LCD_RESET, 0, LCD_WIDTH, LCD_HEIGHT, 6, 0, 0, 0);   // смещение 6 — как в примерах Waveshare
+
+static TouchDrvCST92xx touch;
+static SensorPCF85063  rtc;
+static XPowersPMU      pmu;
+static bool pmuOk = false;
+
+static volatile bool touchIrq = false;
+static bool screenOn = true;
+static bool swallowTouch = false;   // первое касание по тёмному экрану только будит
+
+static uint32_t bootEpoch  = 0;
+static int64_t  bootUs = 0;
+
+// CO5300 требует, чтобы области обновления начинались с чётной и кончались на нечётной координате
+static void rounder_cb(lv_disp_drv_t *, lv_area_t *a) {
+  if (a->x1 & 1) a->x1--;
+  if (a->y1 & 1) a->y1--;
+  if (!(a->x2 & 1)) a->x2++;
+  if (!(a->y2 & 1)) a->y2++;
+}
+
+static void flush_cb(lv_disp_drv_t *disp, const lv_area_t *a, lv_color_t *px) {
+  uint32_t w = a->x2 - a->x1 + 1, h = a->y2 - a->y1 + 1;
+#if (LV_COLOR_16_SWAP != 0)
+  gfx->draw16bitBeRGBBitmap(a->x1, a->y1, (uint16_t *)&px->full, w, h);
+#else
+  gfx->draw16bitRGBBitmap(a->x1, a->y1, (uint16_t *)&px->full, w, h);
+#endif
+  lv_disp_flush_ready(disp);
+}
+
+static void touch_read_cb(lv_indev_drv_t *, lv_indev_data_t *data) {
+  static bool wasPressed = false;
+  static int16_t lx = 0, ly = 0;
+  int16_t x[1], y[1];
+
+  data->state = LV_INDEV_STATE_REL;
+  if (!touchIrq && !wasPressed) { data->point.x = lx; data->point.y = ly; return; }
+  touchIrq = false;
+
+  bool pressed = touch.getPoint(x, y, 1) > 0;
+  if (pressed) { lx = x[0]; ly = y[0]; }
+  data->point.x = lx;
+  data->point.y = ly;
+
+  if (pressed && !screenOn) {           // экран спал — только будим
+    hal_screen_wake();
+    swallowTouch = true;
+  }
+  if (swallowTouch) {
+    if (!pressed) swallowTouch = false;  // ждём, пока палец уберут
+    wasPressed = pressed;
+    return;
+  }
+  wasPressed = pressed;
+  data->state = pressed ? LV_INDEV_STATE_PR : LV_INDEV_STATE_REL;
+}
+
+static void lv_tick_cb(void *) { lv_tick_inc(2); }
+
+static uint32_t rtc_epoch() {
+  RTC_DateTime d = rtc.getDateTime();
+  struct tm t = {};
+  t.tm_year = d.getYear() - 1900;
+  t.tm_mon  = d.getMonth() - 1;
+  t.tm_mday = d.getDay();
+  t.tm_hour = d.getHour();
+  t.tm_min  = d.getMinute();
+  t.tm_sec  = d.getSecond();
+  t.tm_isdst = 0;
+  return (uint32_t)mktime(&t);          // TZ не задан => UTC; нам важна только разница
+}
+
+static void init_rtc() {
+  if (!rtc.begin(Wire, IIC_SDA, IIC_SCL)) {
+    Serial.println("[hal] RTC not found, time will start from 0");
+    return;
+  }
+  RTC_DateTime d = rtc.getDateTime();
+  if (d.getYear() < 2025 || d.getYear() > 2099) {
+    // Часы не выставлены (первый запуск / села батарея) — берём время сборки прошивки
+    struct tm t = {};
+    strptime(__DATE__ " " __TIME__, "%b %d %Y %H:%M:%S", &t);
+    rtc.setDateTime(t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec);
+    Serial.println("[hal] RTC set from build time");
+  }
+  bootEpoch = rtc_epoch();
+}
+
+void hal_init() {
+  Wire.begin(IIC_SDA, IIC_SCL);
+
+  // PMU: батарея и зарядка
+  pmuOk = pmu.begin(Wire, AXP2101_SLAVE_ADDRESS, IIC_SDA, IIC_SCL);
+  if (pmuOk) {
+    pmu.enableBattDetection();
+    pmu.enableBattVoltageMeasure();
+  }
+
+  init_rtc();
+  bootUs = esp_timer_get_time();
+
+  // Тач (последовательность инициализации — как в примерах Waveshare)
+  pinMode(TP_RESET, OUTPUT);
+  digitalWrite(TP_RESET, LOW);  delay(30);
+  digitalWrite(TP_RESET, HIGH); delay(50);
+  touch.setPins(TP_RESET, TP_INT);
+  if (!touch.begin(Wire, 0x5A, IIC_SDA, IIC_SCL)) Serial.println("[hal] touch not found!");
+  touch.reset();
+  touch.setMaxCoordinates(LCD_WIDTH, LCD_HEIGHT);
+  touch.setMirrorXY(true, true);
+  attachInterrupt(TP_INT, [] { touchIrq = true; }, FALLING);
+
+  // Дисплей
+  gfx->begin();
+  gfx->fillScreen(0x0000);
+  gfx->setBrightness(SCREEN_BRIGHTNESS);
+
+  // LVGL: два буфера по 1/10 экрана во внутренней DMA-памяти
+  lv_init();
+  const uint32_t bufPx = LCD_WIDTH * LCD_HEIGHT / 10;
+  lv_color_t *b1 = (lv_color_t *)heap_caps_malloc(bufPx * sizeof(lv_color_t), MALLOC_CAP_DMA);
+  lv_color_t *b2 = (lv_color_t *)heap_caps_malloc(bufPx * sizeof(lv_color_t), MALLOC_CAP_DMA);
+  static lv_disp_draw_buf_t drawBuf;
+  lv_disp_draw_buf_init(&drawBuf, b1, b2, bufPx);
+
+  static lv_disp_drv_t dd;
+  lv_disp_drv_init(&dd);
+  dd.hor_res = LCD_WIDTH;
+  dd.ver_res = LCD_HEIGHT;
+  dd.flush_cb = flush_cb;
+  dd.rounder_cb = rounder_cb;
+  dd.draw_buf = &drawBuf;
+  lv_disp_drv_register(&dd);
+
+  static lv_indev_drv_t id;
+  lv_indev_drv_init(&id);
+  id.type = LV_INDEV_TYPE_POINTER;
+  id.read_cb = touch_read_cb;
+  lv_indev_drv_register(&id);
+
+  const esp_timer_create_args_t targs = { .callback = &lv_tick_cb, .name = "lv_tick" };
+  esp_timer_handle_t t;
+  esp_timer_create(&targs, &t);
+  esp_timer_start_periodic(t, 2000);
+}
+
+void hal_screen_wake() {
+  if (screenOn) return;
+  gfx->displayOn();
+  gfx->setBrightness(SCREEN_BRIGHTNESS);
+  screenOn = true;
+  lv_disp_trig_activity(NULL);
+}
+
+static void screen_off() {
+  if (!screenOn) return;
+  gfx->setBrightness(0);
+  gfx->displayOff();
+  screenOn = false;
+}
+
+bool hal_screen_is_on() { return screenOn; }
+
+void hal_loop() {
+  lv_timer_handler();
+  if (screenOn && lv_disp_get_inactive_time(NULL) > SCREEN_TIMEOUT_MS) screen_off();
+}
+
+uint32_t hal_now() { return bootEpoch + (uint32_t)((esp_timer_get_time() - bootUs) / 1000000); }
+
+int hal_battery_percent() {
+  if (!pmuOk || !pmu.isBatteryConnect()) return -1;
+  return pmu.getBatteryPercent();
+}
+
+bool hal_is_charging() { return pmuOk && pmu.isCharging(); }

@@ -1,0 +1,12 @@
+#pragma once
+// Слой железа: дисплей CO5300 (QSPI), тач CST9217, LVGL, RTC PCF85063, PMU AXP2101.
+#include <Arduino.h>
+#include <stdint.h>
+
+void     hal_init();                 // всё железо + LVGL
+void     hal_loop();                 // вызывать в loop(): LVGL + авто-гашение экрана
+uint32_t hal_now();                  // текущее время, секунды (unix-подобные, из RTC)
+int      hal_battery_percent();      // -1, если батарея не подключена
+bool     hal_is_charging();
+void     hal_screen_wake();
+bool     hal_screen_is_on();

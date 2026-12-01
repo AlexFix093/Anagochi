@@ -1,0 +1,40 @@
+// =====================================================================
+//  Tamagotchi для Waveshare ESP32-S3-Touch-AMOLED-1.75
+//  Этап 1: железо + модель питомца + базовый интерфейс.
+//
+//  Arduino IDE: плата "ESP32S3 Dev Module", ядро esp32 3.3.10,
+//  Flash Size 16MB, Partition Scheme "16M Flash (3MB APP/9.9MB FATFS)",
+//  PSRAM: OPI PSRAM, USB CDC On Boot: Enabled.
+//  Библиотеки — из папки examples/arduino/libraries репозитория Waveshare
+//  (lvgl 8.4.0 + lv_conf.h, GFX Library for Arduino 1.6.4, SensorLib, XPowersLib, Mylibrary).
+// =====================================================================
+#include "hal.h"
+#include "pet.h"
+#include "ui.h"
+#include "audio.h"
+
+static Pet pet;
+
+void setup() {
+  Serial.begin(115200);
+  randomSeed(esp_random());
+  hal_init();
+  audio_init();             // после hal_init: кодеку нужна шина I2C
+  pet.begin(hal_now());
+  ui_init(&pet);
+  audio_play(SFX_BOOT);     // мелодия включения = проверка динамика
+  Serial.println("Tamagotchi ready");
+}
+
+void loop() {
+  static uint32_t lastTick = 0;
+  hal_loop();
+
+  if (millis() - lastTick >= 1000) {
+    lastTick = millis();
+    uint32_t now = hal_now();
+    pet.update(now);
+    if (hal_screen_is_on()) ui_update(now);
+  }
+  delay(5);
+}
