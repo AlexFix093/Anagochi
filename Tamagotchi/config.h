@@ -18,7 +18,8 @@ static const char *const LOVE_NOTES[] = {
 };
 
 // --- Звук ---
-#define SOUND_VOLUME          70       // громкость кодека 0..100
+#define SOUND_VOLUME          100      // громкость 0..100 (100 = максимум без искажений)
+#define SOUND_BRIGHT          40       // тембр 0..100: 0 = мягкий, 100 = звонкий 8-бит (громче на слух)
 
 // --- Экран ---
 #define SCREEN_BRIGHTNESS     200      // 0..255

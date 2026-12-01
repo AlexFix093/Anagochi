@@ -62,13 +62,16 @@ static bool codec_init() {
   if (es8311_init(h, &clk, ES8311_RESOLUTION_16, ES8311_RESOLUTION_16) != ESP_OK) return false;
   if (es8311_sample_frequency_config(h, clk.mclk_frequency, clk.sample_frequency) != ESP_OK) return false;
   es8311_microphone_config(h, false);
-  es8311_voice_volume_set(h, SOUND_VOLUME, NULL);
+  // Кодек держим на 0 дБ (75 => регистр 0xBF): громкость задаёт синтезатор,
+  // так сигнал не уходит в цифровое усиление и не хрипит.
+  es8311_voice_volume_set(h, 75, NULL);
   return true;
 }
 
 static void amp(bool on) { digitalWrite(PA, on ? HIGH : LOW); }
 
-// Синтез: треугольная волна (мягкая, "игрушечная") + огибающая без щелчков.
+// Синтез: треугольная волна, которую SOUND_BRIGHT "сжимает" к трапеции/меандру
+// (звонче и громче на слух) + огибающая без щелчков.
 // Возвращает false, если пришёл новый звук и текущий нужно прервать.
 static bool render_note(const Note &n) {
   static int16_t buf[CHUNK_FRAMES * 2];
@@ -76,7 +79,10 @@ static bool render_note(const Note &n) {
   const uint32_t total = (uint32_t)SAMPLE_RATE * n.ms / 1000;
   const uint32_t attack = SAMPLE_RATE * 4 / 1000;        // 4 мс
   const uint32_t release = total * 35 / 100;             // хвост 35 %
-  const float amp0 = 9000.0f;
+  // 31000 из 32767 — почти полный размах; кривая v^2 ближе к восприятию громкости на слух
+  const float vol = constrain(SOUND_VOLUME, 0, 100) / 100.0f;
+  const float amp0 = 31000.0f * vol * vol;
+  const float drive = 1.0f + 5.0f * constrain(SOUND_BRIGHT, 0, 100) / 100.0f;
 
   for (uint32_t i = 0; i < total;) {
     uint32_t frames = min<uint32_t>(CHUNK_FRAMES, total - i);
@@ -87,11 +93,12 @@ static bool render_note(const Note &n) {
         float f = n.f0 + (n.f1 - n.f0) * t;
         phase += f / SAMPLE_RATE;
         if (phase >= 1.0f) phase -= 1.0f;
-        float tri = 4.0f * fabsf(phase - 0.5f) - 1.0f;
+        float w = (4.0f * fabsf(phase - 0.5f) - 1.0f) * drive;
+        if (w > 1.0f) w = 1.0f; else if (w < -1.0f) w = -1.0f;
         float env = 1.0f;
         if (i < attack) env = (float)i / attack;
         else if (i > total - release) env = (float)(total - i) / release;
-        v = (int16_t)(tri * env * amp0);
+        v = (int16_t)(w * env * amp0);
       }
       buf[k * 2] = buf[k * 2 + 1] = v;
     }
