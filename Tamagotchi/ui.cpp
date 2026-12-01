@@ -76,6 +76,10 @@ static void anim_opa(void *o, int32_t v)         { lv_obj_set_style_opa((lv_obj_
 
 static void start_idle_bounce() {
   lv_anim_del(body, anim_translate_y);
+  if (curStage == STAGE_EGG) {           // яйцо не прыгает на месте — оно дышит (см. breath_cb)
+    lv_obj_set_style_translate_y(body, 0, 0);
+    return;
+  }
   lv_anim_t a;
   lv_anim_init(&a);
   lv_anim_set_var(&a, body);
@@ -118,6 +122,59 @@ static void blink_cb(lv_timer_t *t) {
   }
 }
 
+// ---------------- Дыхание яйца ----------------
+// Второй кадр ("вдох") собирается из спрайта при запуске: дублируем два столбика
+// пикселей по бокам от лапки (+2 пикселя арта в ширину) и убираем одну строку
+// внизу (-1 в высоту, низ остаётся на месте). Пиксели остаются ровными квадратами.
+#define SPR_SCALE 3                       // во сколько раз увеличены спрайты (tools/png2lvgl.py)
+#define SPR_BPP   3                       // LV_IMG_CF_TRUE_COLOR_ALPHA при 16 битах: 2 байта цвета + альфа
+
+static lv_img_dsc_t eggInhale;            // кадр "вдох"
+static bool breathIn = false;
+
+static void build_inhale_frame(const lv_img_dsc_t *src, lv_img_dsc_t *dst) {
+  const int S = SPR_SCALE;
+  const int W = src->header.w, H = src->header.h;
+  const int OW = W + 2 * S;
+  const int p1 = (W / 3) / S * S;        // где вставить столбики (в пикселях экрана)
+  const int p2 = (2 * W / 3) / S * S;
+  const int q  = (H * 78 / 100) / S * S; // какую строку убрать (белая часть под лапкой)
+
+  size_t size = (size_t)OW * H * SPR_BPP;
+#ifdef ARDUINO
+  uint8_t *out = (uint8_t *)ps_malloc(size);   // кадр живёт в PSRAM
+#else
+  uint8_t *out = (uint8_t *)malloc(size);
+#endif
+  if (!out) { *dst = *src; return; }
+
+  for (int oy = 0; oy < H; oy++) {
+    uint8_t *o = out + (size_t)oy * OW * SPR_BPP;
+    if (oy < S) { memset(o, 0, (size_t)OW * SPR_BPP); continue; }   // сверху пустая строка
+    int sy = (oy < q + S) ? oy - S : oy;
+    const uint8_t *row = src->data + (size_t)sy * W * SPR_BPP;
+    for (int ox = 0; ox < OW; ox++) {
+      int sx = ox;
+      if (ox >= p1) sx -= S;               // повтор столбика слева от p1
+      if (ox >= p2 + S) sx -= S;           // повтор столбика слева от p2
+      memcpy(o + ox * SPR_BPP, row + sx * SPR_BPP, SPR_BPP);
+    }
+  }
+  *dst = *src;
+  dst->header.w = OW;
+  dst->data = out;
+  dst->data_size = size;
+}
+
+static void breath_cb(lv_timer_t *t) {
+  if (curStage != STAGE_EGG) return;
+  breathIn = !breathIn;
+  lv_img_set_src(eggImg, breathIn ? &eggInhale : &spr_egg_idle_0);
+  // Во сне дышит медленнее. Вдох короче выдоха.
+  bool sleeping = pet->state().sleeping;
+  lv_timer_set_period(t, breathIn ? (sleeping ? 1600 : 1000) : (sleeping ? 2600 : 1600));
+}
+
 // ---------------- Внешний вид ----------------
 static void apply_stage(PetStage st) {
   static const int sizes[]          = { 130, 110, 135, 160, 180 };
@@ -127,13 +184,16 @@ static void apply_stage(PetStage st) {
 
   if (egg) {
     // Яйцо — нарисованный спрайт: тело становится прозрачной "рамкой" под картинку
-    lv_obj_set_size(body, spr_egg_idle_0.header.w, spr_egg_idle_0.header.h);
+    lv_obj_set_size(body, eggInhale.header.w, spr_egg_idle_0.header.h);   // с запасом под "вдох"
+    lv_anim_del(body, anim_translate_y);
+    lv_obj_set_style_translate_y(body, 0, 0);
     lv_obj_set_style_bg_opa(body, LV_OPA_TRANSP, 0);
     lv_obj_clear_flag(eggImg, LV_OBJ_FLAG_HIDDEN);
   } else {
     lv_obj_set_size(body, sz, sz * 9 / 10);
     lv_obj_set_style_bg_opa(body, LV_OPA_COVER, 0);
     lv_obj_add_flag(eggImg, LV_OBJ_FLAG_HIDDEN);
+    if (!lv_anim_get(body, anim_translate_y)) start_idle_bounce();
   }
   lv_obj_set_style_bg_color(body, lv_color_hex(colors[st]), 0);
   lv_obj_set_style_radius(body, sz * 2 / 5, 0);
@@ -307,8 +367,10 @@ void ui_init(Pet *p) {
 
   eggImg = lv_img_create(body);
   lv_img_set_src(eggImg, &spr_egg_idle_0);
-  lv_obj_center(eggImg);
+  lv_obj_align(eggImg, LV_ALIGN_BOTTOM_MID, 0, 0);
   lv_obj_add_flag(eggImg, LV_OBJ_FLAG_HIDDEN);
+  build_inhale_frame(&spr_egg_idle_0, &eggInhale);
+  lv_timer_create(breath_cb, 1600, NULL);
 
   eyeL   = make_circle(body, 18, 26, C_EYE);
   eyeR   = make_circle(body, 18, 26, C_EYE);
