@@ -24,7 +24,7 @@ static Pet *pet;
 #define PET_Y      (-30)     // центр питомца чуть выше центра экрана
 
 static lv_obj_t *arcSatiety, *arcFun, *arcHygiene;
-static lv_obj_t *lblClock, *lblInfo, *lblBubble, *lblZzz;
+static lv_obj_t *lblClock, *lblBubble, *lblZzz;
 static lv_obj_t *body, *eyeL, *eyeR, *mouth, *cheekL, *cheekR;
 static lv_obj_t *eggImg;   // спрайт яйца (art/egg)
 static lv_timer_t *bubbleTimer;
@@ -433,10 +433,6 @@ void ui_init(Pet *p) {
   lv_obj_set_ext_click_area(lblClock, 20);
   lv_obj_add_event_cb(lblClock, clock_long_cb, LV_EVENT_LONG_PRESSED, NULL);
 
-  lblInfo = lv_label_create(scr);
-  lv_obj_set_style_text_font(lblInfo, &lv_font_montserrat_14, 0);
-  lv_obj_set_style_text_color(lblInfo, lv_color_hex(0x9A9AB0), 0);
-  lv_obj_align(lblInfo, LV_ALIGN_TOP_MID, 0, 64);
 
   // Питомец
   body = make_circle(scr, 130, 120, lv_color_hex(0xFFD1DC));
@@ -526,11 +522,6 @@ void ui_update(uint32_t now) {
   gmtime_r(&t, &tmv);
   lv_label_set_text_fmt(lblClock, "%02d:%02d", tmv.tm_hour, tmv.tm_min);
 
-  int bat = hal_battery_percent();
-  char batStr[24] = "";
-  if (bat >= 0) snprintf(batStr, sizeof(batStr), "  %s %d%%", hal_is_charging() ? LV_SYMBOL_CHARGE : LV_SYMBOL_BATTERY_FULL, bat);
-  lv_label_set_text_fmt(lblInfo, "%s  day %lu%s%s", PET_NAME, (unsigned long)pet->ageDays(now) + 1, batStr,
-                        audio_enabled() ? "" : "  " LV_SYMBOL_MUTE);
 
   PetStage st = pet->stage(now);
   if (st != curStage) {
