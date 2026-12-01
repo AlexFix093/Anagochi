@@ -9,6 +9,8 @@
 #include <TouchDrvCSTXXX.hpp>
 #include <SensorPCF85063.hpp>
 #include <XPowersLib.h>
+#include <SensorQMI8658.hpp>
+#include <math.h>
 
 // ---------------- Дисплей ----------------
 static Arduino_DataBus *bus = new Arduino_ESP32QSPI(
@@ -19,6 +21,8 @@ static Arduino_CO5300 *gfx = new Arduino_CO5300(
 static TouchDrvCST92xx touch;
 static SensorPCF85063  rtc;
 static XPowersPMU      pmu;
+static SensorQMI8658   imu;
+static bool imuOk = false;
 static bool pmuOk = false;
 
 static volatile bool touchIrq = false;
@@ -62,9 +66,16 @@ static void touch_read_cb(lv_indev_drv_t *, lv_indev_data_t *data) {
   data->point.x = lx;
   data->point.y = ly;
 
-  if (pressed && !screenOn) {           // экран спал — только будим
-    hal_screen_wake();
-    swallowTouch = true;
+  if (!screenOn) {
+#if SHAKE_TO_WAKE
+    wasPressed = false;                 // в режиме ожидания касания игнорируем — будит только тряска
+    return;
+#else
+    if (pressed) {                      // экран спал — касание только будит
+      hal_screen_wake();
+      swallowTouch = true;
+    }
+#endif
   }
   if (swallowTouch) {
     if (!pressed) swallowTouch = false;  // ждём, пока палец уберут
@@ -117,6 +128,15 @@ void hal_init() {
   }
 
   init_rtc();
+
+  // Датчик движения: нужен, чтобы будить экран тряской
+  imuOk = imu.begin(Wire, QMI8658_L_SLAVE_ADDRESS, IIC_SDA, IIC_SCL);
+  if (imuOk) {
+    imu.configAccelerometer(SensorQMI8658::ACC_RANGE_4G, SensorQMI8658::ACC_ODR_125Hz);
+    imu.enableAccelerometer();
+  } else {
+    Serial.println("[hal] IMU not found — shake-to-wake disabled");
+  }
   bootUs = esp_timer_get_time();
 
   // Тач (последовательность инициализации — как в примерах Waveshare)
@@ -188,9 +208,34 @@ static void screen_off() {
 
 bool hal_screen_is_on() { return screenOn; }
 
+// Тряска: ускорение заметно отличается от обычной силы тяжести (1 g).
+// Будим, если трясут непрерывно SHAKE_WAKE_MS (пауза дольше 400 мс — счёт заново).
+static void shake_poll() {
+  static uint32_t lastRead = 0, shakeStart = 0, lastHit = 0;
+  uint32_t now = millis();
+  if (now - lastRead < 20) return;     // ~50 раз в секунду
+  lastRead = now;
+  float x, y, z;
+  if (!imu.getAccelerometer(x, y, z)) return;
+  float dev = fabsf(sqrtf(x * x + y * y + z * z) - 1.0f);
+  if (dev > SHAKE_THRESHOLD_G) {
+    if (!shakeStart) shakeStart = now;
+    lastHit = now;
+  }
+  if (shakeStart && now - lastHit > 400) shakeStart = 0;
+  if (shakeStart && now - shakeStart >= SHAKE_WAKE_MS) {
+    shakeStart = 0;
+    Serial.println("[hal] shake -> wake");
+    hal_screen_wake();
+  }
+}
+
 void hal_loop() {
   lv_timer_handler();
   if (screenOn && lv_disp_get_inactive_time(NULL) > SCREEN_TIMEOUT_MS) screen_off();
+#if SHAKE_TO_WAKE
+  if (!screenOn && imuOk) shake_poll();
+#endif
 }
 
 uint32_t hal_now() { return bootEpoch + (uint32_t)((esp_timer_get_time() - bootUs) / 1000000); }

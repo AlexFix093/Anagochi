@@ -6,6 +6,7 @@
 //  Клавиши:  H — +1 час   D — +1 день   W — +1 неделя
 //            S — уложить/разбудить   R — новое яйцо (стереть сохранение)
 //            A — режим ожидания (часы)  — включается и сам через 30 с без мыши
+//            K — "потрясти" (будит из режима часов; клик мышью там не работает, как на плате)
 // =====================================================================
 #ifndef UNICODE
 #define UNICODE
@@ -137,7 +138,7 @@ static void restart_pet() {
 
 static void update_title() {
   wchar_t t[200];
-  swprintf(t, 200, L"Anagochi Preview   |   время +%d ч   |   H +1ч  D +1день  W +1нед  S сон  A часы  R новое яйцо",
+  swprintf(t, 200, L"Anagochi Preview   |   время +%d ч   |   H +1ч  D +1день  W +1нед  S сон  A часы  K потрясти  R новое яйцо",
            (int)(timeOffset / 3600));
   SetWindowTextW(hwnd, t);
 }
@@ -160,8 +161,12 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_LBUTTONDOWN:
       mouseDown = true; SetCapture(h);
-      if (idle) swallow = true;
-      hal_screen_wake();
+      if (idle) {
+        swallow = true;                  // в режиме часов касание не будит (SHAKE_TO_WAKE)
+        if (!SHAKE_TO_WAKE) hal_screen_wake();
+      } else {
+        lastInput = GetTickCount();
+      }
       /* fallthrough */
     case WM_MOUSEMOVE:   mouseX = (short)LOWORD(lp); mouseY = (short)HIWORD(lp); return 0;
     case WM_LBUTTONUP:   mouseDown = false; swallow = false; ReleaseCapture(); return 0;
@@ -173,7 +178,8 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (add) { timeOffset += add; pet.update(hal_now()); ui_update(hal_now()); update_title(); }
       if (wp == 'S') { pet.toggleSleep(); ui_update(hal_now()); }
       if (wp == 'A') { if (idle) hal_screen_wake(); else go_idle(); return 0; }
-      hal_screen_wake();
+      if (wp == 'K') { hal_screen_wake(); return 0; }   // тряска
+      if (!idle) lastInput = GetTickCount();
       if (wp == 'R') { timeOffset = 0; restart_pet(); update_title(); }
       return 0;
     }

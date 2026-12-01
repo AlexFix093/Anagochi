@@ -26,6 +26,9 @@ static const char *const LOVE_NOTES[] = {
 #define SCREEN_TIMEOUT_MS     30000    // через 30 с без касаний — режим ожидания
 #define AOD_ENABLED           1        // 1 = в ожидании показывать часы и дату, 0 = гасить экран
 #define AOD_BRIGHTNESS        40       // яркость в режиме часов (0..255)
+#define SHAKE_TO_WAKE         1        // 1 = из режима часов будит только тряска (касания игнорируются)
+#define SHAKE_WAKE_MS         2000     // сколько трясти непрерывно, мс
+#define SHAKE_THRESHOLD_G     0.5f     // насколько сильно трясти (отклонение от 1 g)
 
 // --- Скорость жизни (в единицах шкалы 0..100 за час) ---
 #define RATE_SATIETY_PER_H    6.0f     // голод: ~16 ч от сытого до голодного

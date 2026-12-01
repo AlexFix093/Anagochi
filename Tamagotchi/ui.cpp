@@ -25,7 +25,7 @@ static Pet *pet;
 
 static lv_obj_t *arcSatiety, *arcFun, *arcHygiene;
 static lv_obj_t *lblBubble, *lblZzz;
-static lv_obj_t *mainScr, *aodScr, *aodBox, *aodTime, *aodDate;   // экран "часы" в режиме ожидания
+static lv_obj_t *mainScr, *aodScr, *aodBox, *aodTime, *aodDate, *aodHint;   // экран "часы" в режиме ожидания
 static bool aodOn = false;
 static lv_obj_t *body, *eyeL, *eyeR, *mouth, *cheekL, *cheekR;
 static lv_obj_t *eggImg;   // спрайт яйца (art/egg)
@@ -512,7 +512,7 @@ void ui_init(Pet *p) {
   lv_obj_clear_flag(aodScr, LV_OBJ_FLAG_SCROLLABLE);
   aodBox = lv_obj_create(aodScr);
   lv_obj_remove_style_all(aodBox);
-  lv_obj_set_size(aodBox, 300, 120);
+  lv_obj_set_size(aodBox, 300, 140);
   lv_obj_center(aodBox);
   aodTime = lv_label_create(aodBox);
   lv_obj_set_style_text_font(aodTime, &lv_font_montserrat_48, 0);
@@ -522,6 +522,13 @@ void ui_init(Pet *p) {
   lv_obj_set_style_text_font(aodDate, &lv_font_montserrat_20, 0);
   lv_obj_set_style_text_color(aodDate, lv_color_hex(0x8A8A9A), 0);
   lv_obj_align(aodDate, LV_ALIGN_TOP_MID, 0, 62);
+#if SHAKE_TO_WAKE
+  aodHint = lv_label_create(aodBox);
+  lv_label_set_text(aodHint, "shake to wake");
+  lv_obj_set_style_text_font(aodHint, &lv_font_montserrat_14, 0);
+  lv_obj_set_style_text_color(aodHint, lv_color_hex(0x5A5A6A), 0);
+  lv_obj_align(aodHint, LV_ALIGN_TOP_MID, 0, 104);
+#endif
 
   lv_timer_create(blink_cb, 3000, NULL);
   start_idle_bounce();
