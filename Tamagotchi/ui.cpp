@@ -290,6 +290,7 @@ static void set_blush(float t) {
 
 // ---- стеснение от касания (~2.2 с): ёжится, отклоняется от пальца, дрожит, краснеет ----
 static int shyDir = 1;                  // +1 — наклон вправо (палец слева), -1 — влево
+static bool shyPlaying = false;         // пока играет — новые касания яйца игнорируются
 
 static float ramp(float t, float a, float b) {          // 0 до a, плавно 0..1 между a и b, 1 после
   if (t <= a) return 0;
@@ -311,6 +312,7 @@ static void shy_exec(void *, int32_t ms) {
 }
 
 static void shy_ready(lv_anim_t *) {
+  shyPlaying = false;
   lv_img_set_angle(eggImg, 0);
   squish = 0;
   set_blush(0);
@@ -323,6 +325,7 @@ static void egg_shy(int touchX) {
   lv_obj_get_coords(eggImg, &a);
   shyDir = (touchX < (a.x1 + a.x2) / 2) ? 1 : -1;      // отклоняется в сторону от пальца
   wobbling = true;                                     // случайное покачивание не мешает
+  shyPlaying = true;
   lv_anim_del(eggImg, NULL);
   lv_anim_t an;
   lv_anim_init(&an);
@@ -502,6 +505,7 @@ static void action_cb(lv_event_t *e) {
 static void pet_tap_cb(lv_event_t *) {
   uint32_t now = hal_now();
   bool egg = pet->stage(now) == STAGE_EGG;
+  if (egg && shyPlaying) return;        // анимация ещё идёт — касание не перезапускает её и не считается
   if (pet->pat() == RES_SLEEPING) { say("Zzz..."); return; }
   if (egg) {
     lv_point_t p = { 0, 0 };
