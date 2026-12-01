@@ -201,9 +201,16 @@ static void build_breath_frames(const lv_img_dsc_t *src) {
 #endif
 }
 
+// Смена кадра яйца. lv_img_set_src сбрасывает точку поворота в центр,
+// поэтому каждый раз возвращаем её вниз — так покачивание и дыхание идут одновременно.
+static void set_egg_frame(const lv_img_dsc_t *f) {
+  lv_img_set_src(eggImg, f);
+  lv_img_set_pivot(eggImg, f->header.w / 2, f->header.h - 1);
+}
+
 #define BREATH_TICK_MS 40
 static void breath_cb(lv_timer_t *) {
-  if (curStage != STAGE_EGG || wobbling) return;
+  if (curStage != STAGE_EGG) return;      // дышит всегда, в том числе во время покачивания
   // Период вдох+выдох: 3 с, во сне 4.6 с
   const float period = pet->state().sleeping ? 4600.0f : 3000.0f;
   breathPhase += BREATH_TICK_MS / period;
@@ -220,7 +227,7 @@ static void breath_cb(lv_timer_t *) {
   }
   if (idx != breathShown) {               // перерисовываем только когда кадр сменился
     breathShown = idx;
-    lv_img_set_src(eggImg, frame);
+    set_egg_frame(frame);
   }
 }
 
@@ -238,10 +245,6 @@ static void wobble_ready(lv_anim_t *) {
 static void egg_wobble(bool strong) {
   if (curStage != STAGE_EGG) return;
   wobbling = true;
-  breathPhase = 0;
-  breathShown = -1;
-  lv_img_set_src(eggImg, &spr_egg_idle_0);
-  lv_img_set_pivot(eggImg, spr_egg_idle_0.header.w / 2, spr_egg_idle_0.header.h - 1);
   wobbleAmp = strong ? 120 : 70;                         // 12° от касания, 7° само по себе
   lv_anim_del(eggImg, wobble_exec);
   lv_anim_t a;
@@ -255,7 +258,7 @@ static void egg_wobble(bool strong) {
 }
 
 static void wobble_timer_cb(lv_timer_t *t) {
-  lv_timer_set_period(t, 6000 + random(9000));         // раз в 6–15 секунд
+  lv_timer_set_period(t, 15000 + random(5000));        // раз в 15–20 секунд
   if (curStage == STAGE_EGG && !pet->state().sleeping && !wobbling) egg_wobble(false);
 }
 
@@ -449,7 +452,7 @@ void ui_init(Pet *p) {
   lv_obj_add_flag(body, LV_OBJ_FLAG_OVERFLOW_VISIBLE); // качаясь, яйцо выходит за рамку тела
   build_breath_frames(&spr_egg_idle_0);
   lv_timer_create(breath_cb, BREATH_TICK_MS, NULL);
-  lv_timer_create(wobble_timer_cb, 8000, NULL);
+  lv_timer_create(wobble_timer_cb, 15000, NULL);
 
   eyeL   = make_circle(body, 18, 26, C_EYE);
   eyeR   = make_circle(body, 18, 26, C_EYE);
