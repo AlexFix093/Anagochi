@@ -19,12 +19,11 @@ static Pet *pet;
 #define C_SATIETY  lv_color_hex(0xFFB347)
 #define C_FUN      lv_color_hex(0xFF6FA8)
 #define C_HYGIENE  lv_color_hex(0x5BC0EB)
-#define C_ENERGY   lv_color_hex(0x9BE564)
 #define C_EYE      lv_color_hex(0x1E1E2A)
 
 #define PET_Y      (-30)     // центр питомца чуть выше центра экрана
 
-static lv_obj_t *arcSatiety, *arcFun, *arcHygiene, *arcEnergy;
+static lv_obj_t *arcSatiety, *arcFun, *arcHygiene;
 static lv_obj_t *lblClock, *lblInfo, *lblBubble, *lblZzz;
 static lv_obj_t *body, *eyeL, *eyeR, *mouth, *cheekL, *cheekR;
 static lv_obj_t *eggImg;   // спрайт яйца (art/egg)
@@ -418,10 +417,10 @@ void ui_init(Pet *p) {
   lv_obj_clear_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
 
   // Шкалы по верхнему краю: сытость, радость, чистота, энергия
-  arcSatiety = make_stat_arc(192, 226, C_SATIETY);
-  arcFun     = make_stat_arc(232, 266, C_FUN);
-  arcHygiene = make_stat_arc(274, 308, C_HYGIENE);
-  arcEnergy  = make_stat_arc(314, 348, C_ENERGY);
+  // Три дуги симметрично относительно верха экрана (270°): по 44° с зазором 4°
+  arcSatiety = make_stat_arc(200, 244, C_SATIETY);
+  arcFun     = make_stat_arc(248, 292, C_FUN);
+  arcHygiene = make_stat_arc(296, 340, C_HYGIENE);
 
   lblClock = lv_label_create(scr);
   lv_obj_set_style_text_font(lblClock, &lv_font_montserrat_28, 0);
@@ -502,10 +501,11 @@ void ui_init(Pet *p) {
   lv_timer_pause(bubbleTimer);
 
   // Кнопки — дугой по нижнему краю (радиус ~170 от центра)
-  make_button(-120, 120, "EAT",  C_SATIETY, A_FEED);
-  make_button( -44, 162, "PLAY", C_FUN,     A_PLAY);
-  make_button(  44, 162, "WASH", C_HYGIENE, A_CLEAN);
-  make_button( 120, 120, "ZZZ",  C_ENERGY,  A_SLEEP);
+  // Три кнопки по дуге снизу, симметрично: 120°, 90°, 60° на радиусе 165
+  // (сон кнопкой не управляется — яйцо засыпает само, см. ROADMAP)
+  make_button( -83, 143, "EAT",  C_SATIETY, A_FEED);
+  make_button(   0, 165, "PLAY", C_FUN,     A_PLAY);
+  make_button(  83, 143, "WASH", C_HYGIENE, A_CLEAN);
 
   lv_timer_create(blink_cb, 3000, NULL);
   start_idle_bounce();
@@ -517,7 +517,6 @@ void ui_update(uint32_t now) {
   lv_arc_set_value(arcSatiety, (int)s.satiety);
   lv_arc_set_value(arcFun,     (int)s.fun);
   lv_arc_set_value(arcHygiene, (int)s.hygiene);
-  lv_arc_set_value(arcEnergy,  (int)s.energy);
 
   time_t t = now;
   struct tm tmv;

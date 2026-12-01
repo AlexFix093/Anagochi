@@ -87,7 +87,8 @@ uint32_t Pet::ageDays(uint32_t now) const { return now > s.bornAt ? (now - s.bor
 PetMood Pet::mood() const {
   if (s.sleeping) return MOOD_SLEEPING;
   if (s.health < 30) return MOOD_SICK;
-  float lo = min(min(s.satiety, s.fun), min(s.hygiene, s.energy));
+  // Энергия на экране не показывается и кнопкой не восстанавливается — в настроение не входит
+  float lo = min(min(s.satiety, s.fun), s.hygiene);
   if (lo < 25) return MOOD_SAD;
   if (lo > 60) return MOOD_HAPPY;
   return MOOD_OK;
