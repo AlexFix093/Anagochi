@@ -112,7 +112,7 @@ def main() -> int:
     OUT.mkdir(parents=True, exist_ok=True)
     for old in OUT.glob("spr_*.c"):
         old.unlink()
-    pngs = sorted(ART.rglob("*.png"))
+    pngs = sorted(p for p in ART.rglob("*.png") if "templates" not in p.parts)   # шаблоны не конвертируем
     if not pngs:
         print("В art/ нет PNG")
         return 1
