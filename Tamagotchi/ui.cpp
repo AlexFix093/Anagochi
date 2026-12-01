@@ -8,6 +8,9 @@
 #include <lvgl.h>
 #include <time.h>
 #include <math.h>
+#ifdef ARDUINO
+#include <esp_heap_caps.h>
+#endif
 #include "src/sprites/sprites.h"
 
 static Pet *pet;
@@ -124,19 +127,102 @@ static void blink_cb(lv_timer_t *t) {
 }
 
 // ---------------- Дыхание и покачивание яйца ----------------
-// Кадр "вдох" (spr_egg_idle_0_inhale) готовит tools/png2lvgl.py: яйцо чуть шире и ниже.
+// Дыхание: при запуске из спрайта собираются BREATH_PX+1 кадров (в PSRAM), на каждом яйцо
+// шире на 1 точку экрана с каждой стороны и чуть ниже. Кадры идут по синусоиде — плавно.
+// Каждая строка расширяется внутри своей ширины, поэтому обводка остаётся гладкой.
+// Если PSRAM нет — запасной вариант: 2 кадра из прошивки (spr_egg_idle_0_inhale).
 // Покачивание — поворот картинки вокруг нижней точки, затухающие колебания.
-static bool breathIn = false;
-static bool wobbling = false;
-static int  wobbleAmp = 0;                // амплитуда в десятых долях градуса
+#define BREATH_PX    6          // насколько шире на вдохе, точек экрана с каждой стороны
+#define BREATH_DROP  3          // насколько ниже на вдохе, точек экрана
+#define SPR_BPP      3          // LV_IMG_CF_TRUE_COLOR_ALPHA при 16 битах: 2 байта цвета + альфа
 
-static void breath_cb(lv_timer_t *t) {
+static lv_img_dsc_t breathFrames[BREATH_PX + 1];
+static int   breathCount = 0;   // сколько кадров удалось собрать (0 = запасной вариант)
+static float breathPhase = 0;   // 0..1 — положение в цикле вдох-выдох
+static int   breathShown = -1;
+static bool wobbling = false;
+static int  wobbleAmp = 0;      // амплитуда в десятых долях градуса
+
+static void *alloc_big(size_t n) {
+#ifdef ARDUINO
+  return heap_caps_malloc(n, MALLOC_CAP_SPIRAM);
+#else
+  return malloc(n);
+#endif
+}
+
+static void build_breath_frames(const lv_img_dsc_t *src) {
+  const int W = src->header.w, H = src->header.h, OW = W + 2 * BREATH_PX;
+  const uint8_t *d = src->data;
+  static int16_t L[400], R[400];
+  if (H > 400) return;
+  int maxspan = 1;
+  for (int y = 0; y < H; y++) {
+    L[y] = -1; R[y] = -1;
+    for (int x = 0; x < W; x++)
+      if (d[(y * W + x) * SPR_BPP + 2] >= 128) { if (L[y] < 0) L[y] = x; R[y] = x; }
+    if (L[y] >= 0) maxspan = max(maxspan, R[y] - L[y] + 1);
+  }
+  const int q = H * 78 / 100;                // строки убираем в белой части под лапкой
+  const size_t size = (size_t)OW * H * SPR_BPP;
+
+  for (int k = 0; k <= BREATH_PX; k++) {
+    uint8_t *out = (uint8_t *)alloc_big(size);
+    if (!out) break;
+    memset(out, 0, size);
+    const int drop = (k * BREATH_DROP + BREATH_PX / 2) / BREATH_PX;
+    for (int oy = drop; oy < H; oy++) {
+      int sy = (oy < q + drop) ? oy - drop : oy;
+      if (L[sy] < 0) continue;
+      const int span = R[sy] - L[sy] + 1;
+      const int e = (k * span + maxspan / 2) / maxspan;     // узкие строки расширяются меньше
+      const int p1 = L[sy] + span / 4, p2 = L[sy] + span * 3 / 4;
+      const int off = BREATH_PX - e;
+      const uint8_t *row = d + (size_t)sy * W * SPR_BPP;
+      uint8_t *o = out + (size_t)oy * OW * SPR_BPP;
+      for (int i = 0; i < W + 2 * e; i++) {
+        int sx;
+        if (i < p1) sx = i;
+        else if (i < p1 + e) sx = p1;
+        else if (i < p2 + e) sx = i - e;
+        else if (i < p2 + 2 * e) sx = p2;
+        else sx = i - 2 * e;
+        memcpy(o + (i + off) * SPR_BPP, row + sx * SPR_BPP, SPR_BPP);
+      }
+    }
+    breathFrames[k] = *src;
+    breathFrames[k].header.w = OW;
+    breathFrames[k].data = out;
+    breathFrames[k].data_size = size;
+    breathCount = k + 1;
+  }
+  if (breathCount <= BREATH_PX) breathCount = 0;    // не хватило памяти — запасной вариант
+#ifdef ARDUINO
+  Serial.printf("[ui] breath: %s\n", breathCount ? "smooth (PSRAM)" : "2 frames (no PSRAM)");
+#endif
+}
+
+#define BREATH_TICK_MS 40
+static void breath_cb(lv_timer_t *) {
   if (curStage != STAGE_EGG || wobbling) return;
-  breathIn = !breathIn;
-  lv_img_set_src(eggImg, breathIn ? &spr_egg_idle_0_inhale : &spr_egg_idle_0);
-  // Во сне дышит медленнее. Вдох короче выдоха.
-  bool sleeping = pet->state().sleeping;
-  lv_timer_set_period(t, breathIn ? (sleeping ? 1600 : 1000) : (sleeping ? 2600 : 1600));
+  // Период вдох+выдох: 3 с, во сне 4.6 с
+  const float period = pet->state().sleeping ? 4600.0f : 3000.0f;
+  breathPhase += BREATH_TICK_MS / period;
+  if (breathPhase >= 1.0f) breathPhase -= 1.0f;
+  const float depth = (1.0f - cosf(breathPhase * 2 * 3.14159f)) * 0.5f;   // 0..1..0
+  int idx;
+  const lv_img_dsc_t *frame;
+  if (breathCount) {
+    idx = (int)(depth * BREATH_PX + 0.5f);
+    frame = &breathFrames[idx];
+  } else {
+    idx = depth > 0.5f;
+    frame = idx ? &spr_egg_idle_0_inhale : &spr_egg_idle_0;
+  }
+  if (idx != breathShown) {               // перерисовываем только когда кадр сменился
+    breathShown = idx;
+    lv_img_set_src(eggImg, frame);
+  }
 }
 
 static void wobble_exec(void *, int32_t v) {          // v: 0..1000 — прогресс
@@ -153,7 +239,8 @@ static void wobble_ready(lv_anim_t *) {
 static void egg_wobble(bool strong) {
   if (curStage != STAGE_EGG) return;
   wobbling = true;
-  breathIn = false;
+  breathPhase = 0;
+  breathShown = -1;
   lv_img_set_src(eggImg, &spr_egg_idle_0);
   lv_img_set_pivot(eggImg, spr_egg_idle_0.header.w / 2, spr_egg_idle_0.header.h - 1);
   wobbleAmp = strong ? 120 : 70;                         // 12° от касания, 7° само по себе
@@ -361,7 +448,8 @@ void ui_init(Pet *p) {
   lv_obj_add_flag(eggImg, LV_OBJ_FLAG_HIDDEN);
   lv_img_set_antialias(eggImg, false);                 // при повороте пиксели остаются чёткими
   lv_obj_add_flag(body, LV_OBJ_FLAG_OVERFLOW_VISIBLE); // качаясь, яйцо выходит за рамку тела
-  lv_timer_create(breath_cb, 1600, NULL);
+  build_breath_frames(&spr_egg_idle_0);
+  lv_timer_create(breath_cb, BREATH_TICK_MS, NULL);
   lv_timer_create(wobble_timer_cb, 8000, NULL);
 
   eyeL   = make_circle(body, 18, 26, C_EYE);
