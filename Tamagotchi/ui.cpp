@@ -281,17 +281,9 @@ static void action_cb(lv_event_t *e) {
 
 static void pet_tap_cb(lv_event_t *) {
   uint32_t now = hal_now();
-  if (pet->stage(now) == STAGE_EGG) {
-    static char buf[40];
-    uint32_t left = (pet->state().bornAt + STAGE_EGG_S - now + 59) / 60;
-    snprintf(buf, sizeof(buf), "*crack*  %lu min", (unsigned long)left);
-    say(buf);
-    audio_play(SFX_TAP);
-    egg_wobble(true);
-    return;
-  }
+  bool egg = pet->stage(now) == STAGE_EGG;
   if (pet->pat() == RES_SLEEPING) { say("Zzz..."); return; }
-  jump();
+  if (egg) egg_wobble(true); else jump();
   // Каждое 5-е поглаживание — записка из config.h
   if (pet->state().pets % 5 == 0) {
     const size_t n = sizeof(LOVE_NOTES) / sizeof(LOVE_NOTES[0]);

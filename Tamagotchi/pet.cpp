@@ -70,6 +70,10 @@ void Pet::save() {
 }
 
 PetStage Pet::stage(uint32_t now) const {
+#if EGG_FOREVER
+  (void)now;
+  return STAGE_EGG;
+#endif
   uint32_t age = now > s.bornAt ? now - s.bornAt : 0;
   if (age < STAGE_EGG_S)   return STAGE_EGG;
   if (age < STAGE_BABY_S)  return STAGE_BABY;
