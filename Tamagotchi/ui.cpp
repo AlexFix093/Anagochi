@@ -133,11 +133,12 @@ static void blink_cb(lv_timer_t *t) {
 // Каждая строка расширяется внутри своей ширины, поэтому обводка остаётся гладкой.
 // Если PSRAM нет — запасной вариант: 2 кадра из прошивки (spr_egg_idle_0_inhale).
 // Покачивание — поворот картинки вокруг нижней точки, затухающие колебания.
-#define BREATH_PX    6          // насколько шире на вдохе, точек экрана с каждой стороны
-#define BREATH_DROP  3          // насколько ниже на вдохе, точек экрана
-#define SPR_BPP      3          // LV_IMG_CF_TRUE_COLOR_ALPHA при 16 битах: 2 байта цвета + альфа
+#define BREATH_PX     6         // насколько шире на вдохе, точек экрана с каждой стороны
+#define BREATH_DROP   3         // насколько ниже на вдохе, точек экрана
+#define BREATH_FRAMES 24        // кадров от выдоха до вдоха (дробные положения — полупрозрачным краем)
+#define SPR_BPP       3         // LV_IMG_CF_TRUE_COLOR_ALPHA при 16 битах: 2 байта цвета + альфа
 
-static lv_img_dsc_t breathFrames[BREATH_PX + 1];
+static lv_img_dsc_t breathFrames[BREATH_FRAMES];
 static int   breathCount = 0;   // сколько кадров удалось собрать (0 = запасной вариант)
 static float breathPhase = 0;   // 0..1 — положение в цикле вдох-выдох
 static int   breathShown = -1;
@@ -152,54 +153,100 @@ static void *alloc_big(size_t n) {
 #endif
 }
 
-static void build_breath_frames(const lv_img_dsc_t *src) {
-  const int W = src->header.w, H = src->header.h, OW = W + 2 * BREATH_PX;
-  const uint8_t *d = src->data;
-  static int16_t L[400], R[400];
-  if (H > 400) return;
-  int maxspan = 1;
-  for (int y = 0; y < H; y++) {
-    L[y] = -1; R[y] = -1;
-    for (int x = 0; x < W; x++)
-      if (d[(y * W + x) * SPR_BPP + 2] >= 128) { if (L[y] < 0) L[y] = x; R[y] = x; }
-    if (L[y] >= 0) maxspan = max(maxspan, R[y] - L[y] + 1);
-  }
-  const int q = H * 78 / 100;                // строки убираем в белой части под лапкой
-  const size_t size = (size_t)OW * H * SPR_BPP;
+// ---- сборка кадров дыхания ----
+// Строка спрайта, расширенная на целое число точек e с каждой стороны: повторяем пиксели
+// на 1/4 и 3/4 ширины строки, поэтому обводка сдвигается наружу целиком и остаётся гладкой.
+static const uint8_t *bsrc;
+static int bW, bH, bOW, bQ, bMaxSpan;
+static int16_t bL[400], bR[400];
 
-  for (int k = 0; k <= BREATH_PX; k++) {
+static void breath_line(int sy, int e, uint8_t *o) {        // o: bOW пикселей
+  memset(o, 0, (size_t)bOW * SPR_BPP);
+  if (sy < 0 || bL[sy] < 0) return;
+  const int span = bR[sy] - bL[sy] + 1;
+  const int p1 = bL[sy] + span / 4, p2 = bL[sy] + span * 3 / 4;
+  const int off = BREATH_PX - e;
+  const uint8_t *row = bsrc + (size_t)sy * bW * SPR_BPP;
+  for (int i = 0; i < bW + 2 * e; i++) {
+    int sx;
+    if (i < p1) sx = i;
+    else if (i < p1 + e) sx = p1;
+    else if (i < p2 + e) sx = i - e;
+    else if (i < p2 + 2 * e) sx = p2;
+    else sx = i - 2 * e;
+    memcpy(o + (i + off) * SPR_BPP, row + sx * SPR_BPP, SPR_BPP);
+  }
+}
+
+// Смешать две строки: t=0 — первая, t=1 — вторая. Прозрачный пиксель берёт цвет соседа,
+// чтобы края не темнели.
+static void blend_lines(const uint8_t *a, const uint8_t *b, float t, uint8_t *o) {
+  for (int i = 0; i < bOW; i++, a += 3, b += 3, o += 3) {
+    uint8_t aa = a[2], ba = b[2];
+    if (aa == 0 && ba == 0) { o[0] = o[1] = o[2] = 0; continue; }
+    uint16_t ca = a[0] | (a[1] << 8), cb = b[0] | (b[1] << 8);
+    if (aa == 0) ca = cb;
+    if (ba == 0) cb = ca;
+    int r = (int)(((ca >> 11) & 31) * (1 - t) + ((cb >> 11) & 31) * t + 0.5f);
+    int g = (int)(((ca >> 5) & 63) * (1 - t) + ((cb >> 5) & 63) * t + 0.5f);
+    int bl = (int)((ca & 31) * (1 - t) + (cb & 31) * t + 0.5f);
+    uint16_t c = (r << 11) | (g << 5) | bl;
+    o[0] = c & 0xFF; o[1] = c >> 8;
+    o[2] = (uint8_t)(aa * (1 - t) + ba * t + 0.5f);
+  }
+}
+
+// Строка oy кадра с дробным расширением E (для самой широкой строки) и опусканием d (целое)
+static void breath_row_at(int oy, int d, float E, uint8_t *o, uint8_t *t0, uint8_t *t1) {
+  int sy = (oy < d) ? -1 : (oy < bQ + d ? oy - d : oy);
+  if (sy < 0 || bL[sy] < 0) { memset(o, 0, (size_t)bOW * SPR_BPP); return; }
+  const float er = E * (bR[sy] - bL[sy] + 1) / bMaxSpan;   // узкие строки расширяются меньше
+  const int e0 = (int)er;
+  const float t = er - e0;
+  breath_line(sy, e0, t0);
+  if (t < 0.01f || e0 >= BREATH_PX) { memcpy(o, t0, (size_t)bOW * SPR_BPP); return; }
+  breath_line(sy, e0 + 1, t1);
+  blend_lines(t0, t1, t, o);
+}
+
+static void build_breath_frames(const lv_img_dsc_t *src) {
+  bsrc = src->data; bW = src->header.w; bH = src->header.h; bOW = bW + 2 * BREATH_PX;
+  if (bH > 400 || bOW > 400) return;
+  bMaxSpan = 1;
+  for (int y = 0; y < bH; y++) {
+    bL[y] = -1; bR[y] = -1;
+    for (int x = 0; x < bW; x++)
+      if (bsrc[(y * bW + x) * SPR_BPP + 2] >= 128) { if (bL[y] < 0) bL[y] = x; bR[y] = x; }
+    if (bL[y] >= 0) bMaxSpan = max(bMaxSpan, bR[y] - bL[y] + 1);
+  }
+  bQ = bH * 78 / 100;                         // строки убираем в белой части под лапкой
+  const size_t size = (size_t)bOW * bH * SPR_BPP;
+  static uint8_t ra[400 * SPR_BPP], rb[400 * SPR_BPP], t0[400 * SPR_BPP], t1[400 * SPR_BPP];
+
+  for (int k = 0; k < BREATH_FRAMES; k++) {
     uint8_t *out = (uint8_t *)alloc_big(size);
     if (!out) break;
-    memset(out, 0, size);
-    const int drop = (k * BREATH_DROP + BREATH_PX / 2) / BREATH_PX;
-    for (int oy = drop; oy < H; oy++) {
-      int sy = (oy < q + drop) ? oy - drop : oy;
-      if (L[sy] < 0) continue;
-      const int span = R[sy] - L[sy] + 1;
-      const int e = (k * span + maxspan / 2) / maxspan;     // узкие строки расширяются меньше
-      const int p1 = L[sy] + span / 4, p2 = L[sy] + span * 3 / 4;
-      const int off = BREATH_PX - e;
-      const uint8_t *row = d + (size_t)sy * W * SPR_BPP;
-      uint8_t *o = out + (size_t)oy * OW * SPR_BPP;
-      for (int i = 0; i < W + 2 * e; i++) {
-        int sx;
-        if (i < p1) sx = i;
-        else if (i < p1 + e) sx = p1;
-        else if (i < p2 + e) sx = i - e;
-        else if (i < p2 + 2 * e) sx = p2;
-        else sx = i - 2 * e;
-        memcpy(o + (i + off) * SPR_BPP, row + sx * SPR_BPP, SPR_BPP);
-      }
+    const float f = (float)k / (BREATH_FRAMES - 1);     // 0 = выдох, 1 = вдох
+    const float E = f * BREATH_PX;
+    const float D = f * BREATH_DROP;
+    const int d0 = (int)D;
+    const float td = D - d0;
+    for (int oy = 0; oy < bH; oy++) {
+      uint8_t *o = out + (size_t)oy * bOW * SPR_BPP;
+      breath_row_at(oy, d0, E, ra, t0, t1);
+      if (td < 0.01f) { memcpy(o, ra, (size_t)bOW * SPR_BPP); continue; }
+      breath_row_at(oy, d0 + 1, E, rb, t0, t1);
+      blend_lines(ra, rb, td, o);
     }
     breathFrames[k] = *src;
-    breathFrames[k].header.w = OW;
+    breathFrames[k].header.w = bOW;
     breathFrames[k].data = out;
     breathFrames[k].data_size = size;
     breathCount = k + 1;
   }
-  if (breathCount <= BREATH_PX) breathCount = 0;    // не хватило памяти — запасной вариант
+  if (breathCount < BREATH_FRAMES) breathCount = 0;   // не хватило памяти — запасной вариант
 #ifdef ARDUINO
-  Serial.printf("[ui] breath: %s\n", breathCount ? "smooth (PSRAM)" : "2 frames (no PSRAM)");
+  Serial.printf("[ui] breath: %s\n", breathCount ? "smooth, 24 frames (PSRAM)" : "2 frames (no PSRAM)");
 #endif
 }
 
@@ -210,7 +257,7 @@ static void set_egg_frame(const lv_img_dsc_t *f) {
   lv_img_set_pivot(eggImg, f->header.w / 2, f->header.h - 1);
 }
 
-#define BREATH_TICK_MS 40
+#define BREATH_TICK_MS 30
 static void breath_cb(lv_timer_t *) {
   if (curStage != STAGE_EGG) return;      // дышит всегда, в том числе во время покачивания
   // Период вдох+выдох: 3 с, во сне 4.6 с
@@ -221,7 +268,7 @@ static void breath_cb(lv_timer_t *) {
   int idx;
   const lv_img_dsc_t *frame;
   if (breathCount) {
-    idx = (int)(depth * BREATH_PX + 0.5f);
+    idx = (int)(depth * (BREATH_FRAMES - 1) + 0.5f);
     frame = &breathFrames[idx];
   } else {
     idx = depth > 0.5f;
