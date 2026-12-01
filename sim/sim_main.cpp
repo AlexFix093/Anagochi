@@ -5,6 +5,7 @@
 //
 //  Клавиши:  H — +1 час   D — +1 день   W — +1 неделя
 //            S — уложить/разбудить   R — новое яйцо (стереть сохранение)
+//            A — режим ожидания (часы)  — включается и сам через 30 с без мыши
 // =====================================================================
 #ifndef UNICODE
 #define UNICODE
@@ -19,6 +20,7 @@
 #include "pet.h"
 #include "ui.h"
 #include "audio.h"
+#include "config.h"
 
 #define W 466
 #define H 466
@@ -36,8 +38,13 @@ uint32_t hal_now() {
 }
 int  hal_battery_percent() { return 87; }
 bool hal_is_charging() { return false; }
-void hal_screen_wake() {}
-bool hal_screen_is_on() { return true; }
+static void (*idleCb)(bool) = nullptr;
+static bool idle = false;
+static DWORD lastInput = 0;
+void hal_set_idle_cb(void (*cb)(bool)) { idleCb = cb; }
+void hal_screen_wake() { lastInput = GetTickCount(); if (idle) { idle = false; if (idleCb) idleCb(false); } }
+bool hal_screen_is_on() { return !idle; }
+static void go_idle() { if (!idle) { idle = true; if (idleCb) idleCb(true); } }
 void hal_init() {}
 void hal_loop() {}
 
@@ -99,6 +106,7 @@ size_t Preferences::putBool(const char *key, bool v) { uint8_t b = v; return put
 static uint32_t fb[W * H];
 static HWND hwnd;
 static bool mouseDown = false;
+static bool swallow = false;     // касание, разбудившее экран, не нажимает кнопки
 static int mouseX = 0, mouseY = 0;
 
 static void flush_cb(lv_disp_drv_t *disp, const lv_area_t *a, lv_color_t *px) {
@@ -117,7 +125,7 @@ static void flush_cb(lv_disp_drv_t *disp, const lv_area_t *a, lv_color_t *px) {
 static void touch_cb(lv_indev_drv_t *, lv_indev_data_t *d) {
   d->point.x = mouseX;
   d->point.y = mouseY;
-  d->state = mouseDown ? LV_INDEV_STATE_PR : LV_INDEV_STATE_REL;
+  d->state = (mouseDown && !swallow) ? LV_INDEV_STATE_PR : LV_INDEV_STATE_REL;
 }
 
 static Pet pet;
@@ -129,7 +137,7 @@ static void restart_pet() {
 
 static void update_title() {
   wchar_t t[200];
-  swprintf(t, 200, L"Anagochi Preview   |   время +%d ч   |   H +1ч  D +1день  W +1нед  S сон  R новое яйцо",
+  swprintf(t, 200, L"Anagochi Preview   |   время +%d ч   |   H +1ч  D +1день  W +1нед  S сон  A часы  R новое яйцо",
            (int)(timeOffset / 3600));
   SetWindowTextW(hwnd, t);
 }
@@ -150,9 +158,13 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       EndPaint(h, &ps);
       return 0;
     }
-    case WM_LBUTTONDOWN: mouseDown = true; SetCapture(h);  /* fallthrough */
+    case WM_LBUTTONDOWN:
+      mouseDown = true; SetCapture(h);
+      if (idle) swallow = true;
+      hal_screen_wake();
+      /* fallthrough */
     case WM_MOUSEMOVE:   mouseX = (short)LOWORD(lp); mouseY = (short)HIWORD(lp); return 0;
-    case WM_LBUTTONUP:   mouseDown = false; ReleaseCapture(); return 0;
+    case WM_LBUTTONUP:   mouseDown = false; swallow = false; ReleaseCapture(); return 0;
     case WM_KEYDOWN: {
       int64_t add = 0;
       if (wp == 'H') add = 3600;
@@ -160,6 +172,8 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (wp == 'W') add = 7 * 86400;
       if (add) { timeOffset += add; pet.update(hal_now()); ui_update(hal_now()); update_title(); }
       if (wp == 'S') { pet.toggleSleep(); ui_update(hal_now()); }
+      if (wp == 'A') { if (idle) hal_screen_wake(); else go_idle(); return 0; }
+      hal_screen_wake();
       if (wp == 'R') { timeOffset = 0; restart_pet(); update_title(); }
       return 0;
     }
@@ -202,6 +216,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int show) {
 
   pet.begin(hal_now());
   ui_init(&pet);
+  hal_set_idle_cb(ui_set_aod);
+  lastInput = GetTickCount();
   update_title();
 
   DWORD last = GetTickCount(), lastSec = last;
@@ -216,6 +232,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int show) {
     lv_tick_inc(now - last);
     last = now;
     lv_timer_handler();
+    if (!idle && !mouseDown && now - lastInput > SCREEN_TIMEOUT_MS) go_idle();
     if (now - lastSec >= 1000) {
       lastSec = now;
       pet.update(hal_now());

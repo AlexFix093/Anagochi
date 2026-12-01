@@ -23,6 +23,8 @@ static bool pmuOk = false;
 
 static volatile bool touchIrq = false;
 static bool screenOn = true;
+static void (*idleCb)(bool) = nullptr;
+void hal_set_idle_cb(void (*cb)(bool)) { idleCb = cb; }
 static bool swallowTouch = false;   // первое касание по тёмному экрану только будит
 
 static uint32_t bootEpoch  = 0;
@@ -167,14 +169,21 @@ void hal_screen_wake() {
   gfx->displayOn();
   gfx->setBrightness(SCREEN_BRIGHTNESS);
   screenOn = true;
+  if (idleCb) idleCb(false);
   lv_disp_trig_activity(NULL);
 }
 
+// Бездействие: либо экран "часы" на тусклой яркости, либо полностью гасим
 static void screen_off() {
   if (!screenOn) return;
+  screenOn = false;
+#if AOD_ENABLED
+  if (idleCb) idleCb(true);
+  gfx->setBrightness(AOD_BRIGHTNESS);
+#else
   gfx->setBrightness(0);
   gfx->displayOff();
-  screenOn = false;
+#endif
 }
 
 bool hal_screen_is_on() { return screenOn; }

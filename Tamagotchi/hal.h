@@ -9,4 +9,5 @@ uint32_t hal_now();                  // текущее время, секунд�
 int      hal_battery_percent();      // -1, если батарея не подключена
 bool     hal_is_charging();
 void     hal_screen_wake();
+void     hal_set_idle_cb(void (*cb)(bool idle));   // вызывается при переходе в режим ожидания и обратно
 bool     hal_screen_is_on();

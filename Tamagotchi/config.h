@@ -23,7 +23,9 @@ static const char *const LOVE_NOTES[] = {
 
 // --- Экран ---
 #define SCREEN_BRIGHTNESS     200      // 0..255
-#define SCREEN_TIMEOUT_MS     30000    // гаснет через 30 с без касаний
+#define SCREEN_TIMEOUT_MS     30000    // через 30 с без касаний — режим ожидания
+#define AOD_ENABLED           1        // 1 = в ожидании показывать часы и дату, 0 = гасить экран
+#define AOD_BRIGHTNESS        40       // яркость в режиме часов (0..255)
 
 // --- Скорость жизни (в единицах шкалы 0..100 за час) ---
 #define RATE_SATIETY_PER_H    6.0f     // голод: ~16 ч от сытого до голодного

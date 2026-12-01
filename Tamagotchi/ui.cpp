@@ -24,7 +24,9 @@ static Pet *pet;
 #define PET_Y      (-30)     // центр питомца чуть выше центра экрана
 
 static lv_obj_t *arcSatiety, *arcFun, *arcHygiene;
-static lv_obj_t *lblClock, *lblBubble, *lblZzz;
+static lv_obj_t *lblBubble, *lblZzz;
+static lv_obj_t *mainScr, *aodScr, *aodBox, *aodTime, *aodDate;   // экран "часы" в режиме ожидания
+static bool aodOn = false;
 static lv_obj_t *body, *eyeL, *eyeR, *mouth, *cheekL, *cheekR;
 static lv_obj_t *eggImg;   // спрайт яйца (art/egg)
 static lv_timer_t *bubbleTimer;
@@ -403,8 +405,11 @@ static lv_obj_t *make_button(int x, int y, const char *text, lv_color_t c, Actio
   return b;
 }
 
-// Долгое нажатие на часы — включить/выключить звук (при включении играет тест-гамма)
-static void clock_long_cb(lv_event_t *) {
+// Удержание питомца ~2 с — включить/выключить звук (при включении играет тест-гамма)
+static void sound_hold_cb(lv_event_t *e) {
+  static int repeats = 0;
+  if (lv_event_get_code(e) == LV_EVENT_PRESSED) { repeats = 0; return; }
+  if (++repeats != 16) return;          // LONG_PRESSED_REPEAT приходит каждые 100 мс после 0.4 с
   bool on = !audio_enabled();
   audio_set_enabled(on);
   say(on ? LV_SYMBOL_VOLUME_MAX " Sound ON" : LV_SYMBOL_MUTE " Sound OFF");
@@ -425,20 +430,15 @@ void ui_init(Pet *p) {
   arcFun     = make_stat_arc(248, 292, C_FUN);
   arcHygiene = make_stat_arc(296, 340, C_HYGIENE);
 
-  lblClock = lv_label_create(scr);
-  lv_obj_set_style_text_font(lblClock, &lv_font_montserrat_28, 0);
-  lv_obj_set_style_text_color(lblClock, lv_color_white(), 0);
-  lv_obj_align(lblClock, LV_ALIGN_TOP_MID, 0, 30);
-  lv_obj_add_flag(lblClock, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_set_ext_click_area(lblClock, 20);
-  lv_obj_add_event_cb(lblClock, clock_long_cb, LV_EVENT_LONG_PRESSED, NULL);
-
+  mainScr = scr;
 
   // Питомец
   body = make_circle(scr, 130, 120, lv_color_hex(0xFFD1DC));
   lv_obj_add_flag(body, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_set_ext_click_area(body, 20);
-  lv_obj_add_event_cb(body, pet_tap_cb, LV_EVENT_CLICKED, NULL);
+  lv_obj_add_event_cb(body, pet_tap_cb, LV_EVENT_SHORT_CLICKED, NULL);   // короткий тап
+  lv_obj_add_event_cb(body, sound_hold_cb, LV_EVENT_PRESSED, NULL);
+  lv_obj_add_event_cb(body, sound_hold_cb, LV_EVENT_LONG_PRESSED_REPEAT, NULL);
 
   eggImg = lv_img_create(body);
   lv_img_set_src(eggImg, &spr_egg_idle_0);
@@ -506,9 +506,52 @@ void ui_init(Pet *p) {
   make_button(   0, 165, "PLAY", C_FUN,     A_PLAY);
   make_button(  83, 143, "WASH", C_HYGIENE, A_CLEAN);
 
+  // Экран ожидания: только часы и дата, тусклые, на чёрном (AMOLED почти не тратит энергию)
+  aodScr = lv_obj_create(NULL);
+  lv_obj_set_style_bg_color(aodScr, C_BG, 0);
+  lv_obj_clear_flag(aodScr, LV_OBJ_FLAG_SCROLLABLE);
+  aodBox = lv_obj_create(aodScr);
+  lv_obj_remove_style_all(aodBox);
+  lv_obj_set_size(aodBox, 300, 120);
+  lv_obj_center(aodBox);
+  aodTime = lv_label_create(aodBox);
+  lv_obj_set_style_text_font(aodTime, &lv_font_montserrat_48, 0);
+  lv_obj_set_style_text_color(aodTime, lv_color_hex(0xD8D8E0), 0);
+  lv_obj_align(aodTime, LV_ALIGN_TOP_MID, 0, 0);
+  aodDate = lv_label_create(aodBox);
+  lv_obj_set_style_text_font(aodDate, &lv_font_montserrat_20, 0);
+  lv_obj_set_style_text_color(aodDate, lv_color_hex(0x8A8A9A), 0);
+  lv_obj_align(aodDate, LV_ALIGN_TOP_MID, 0, 62);
+
   lv_timer_create(blink_cb, 3000, NULL);
   start_idle_bounce();
   ui_update(hal_now());
+}
+
+static void aod_update(uint32_t now) {
+  static const char *WD[] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
+  static const char *MO[] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+  static int lastMin = -1;
+  time_t t = now;
+  struct tm tmv;
+  gmtime_r(&t, &tmv);
+  if (tmv.tm_min == lastMin) return;
+  lastMin = tmv.tm_min;
+  lv_label_set_text_fmt(aodTime, "%02d:%02d", tmv.tm_hour, tmv.tm_min);
+  lv_label_set_text_fmt(aodDate, "%s, %d %s", WD[tmv.tm_wday], tmv.tm_mday, MO[tmv.tm_mon]);
+  // Каждую минуту чуть сдвигаем часы, чтобы AMOLED не "выгорал" от неподвижной картинки
+  lv_obj_align(aodBox, LV_ALIGN_CENTER, (int)random(-14, 15), (int)random(-14, 15));
+}
+
+void ui_set_aod(bool on) {
+  if (on == aodOn) return;
+  aodOn = on;
+  if (on) {
+    aod_update(hal_now());
+    lv_scr_load(aodScr);
+  } else {
+    lv_scr_load(mainScr);
+  }
 }
 
 void ui_update(uint32_t now) {
@@ -517,11 +560,7 @@ void ui_update(uint32_t now) {
   lv_arc_set_value(arcFun,     (int)s.fun);
   lv_arc_set_value(arcHygiene, (int)s.hygiene);
 
-  time_t t = now;
-  struct tm tmv;
-  gmtime_r(&t, &tmv);
-  lv_label_set_text_fmt(lblClock, "%02d:%02d", tmv.tm_hour, tmv.tm_min);
-
+  if (aodOn) aod_update(now);
 
   PetStage st = pet->stage(now);
   if (st != curStage) {

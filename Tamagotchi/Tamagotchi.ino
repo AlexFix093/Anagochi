@@ -22,6 +22,7 @@ void setup() {
   audio_init();             // после hal_init: кодеку нужна шина I2C
   pet.begin(hal_now());
   ui_init(&pet);
+  hal_set_idle_cb(ui_set_aod);
   audio_play(SFX_BOOT);     // мелодия включения = проверка динамика
   Serial.println("Tamagotchi ready");
 }
@@ -34,7 +35,7 @@ void loop() {
     lastTick = millis();
     uint32_t now = hal_now();
     pet.update(now);
-    if (hal_screen_is_on()) ui_update(now);
+    ui_update(now);           // и в режиме часов: обновляет время
   }
   delay(5);
 }
