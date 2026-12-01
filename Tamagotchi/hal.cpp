@@ -67,15 +67,16 @@ static void touch_read_cb(lv_indev_drv_t *, lv_indev_data_t *data) {
   data->point.y = ly;
 
   if (!screenOn) {
-#if SHAKE_TO_WAKE
-    wasPressed = false;                 // в режиме ожидания касания игнорируем — будит только тряска
-    return;
-#else
-    if (pressed) {                      // экран спал — касание только будит
+    // Режим ожидания. С датчиком движения касания игнорируем — будит тряска (или кнопка PWR).
+    // Если датчика нет — будит касание, иначе экран было бы не вернуть.
+    if (SHAKE_TO_WAKE && imuOk) {
+      wasPressed = false;
+      return;
+    }
+    if (pressed) {
       hal_screen_wake();
       swallowTouch = true;
     }
-#endif
   }
   if (swallowTouch) {
     if (!pressed) swallowTouch = false;  // ждём, пока палец уберут
@@ -125,6 +126,10 @@ void hal_init() {
   if (pmuOk) {
     pmu.enableBattDetection();
     pmu.enableBattVoltageMeasure();
+    // Короткое нажатие PWR — запасной способ разбудить экран
+    pmu.disableIRQ(XPOWERS_AXP2101_ALL_IRQ);
+    pmu.clearIrqStatus();
+    pmu.enableIRQ(XPOWERS_AXP2101_PKEY_SHORT_IRQ);
   }
 
   init_rtc();
@@ -133,10 +138,9 @@ void hal_init() {
   imuOk = imu.begin(Wire, QMI8658_L_SLAVE_ADDRESS, IIC_SDA, IIC_SCL);
   if (imuOk) {
     imu.configAccelerometer(SensorQMI8658::ACC_RANGE_4G, SensorQMI8658::ACC_ODR_125Hz);
-    imu.enableAccelerometer();
-  } else {
-    Serial.println("[hal] IMU not found — shake-to-wake disabled");
+    imuOk = imu.enableAccelerometer();
   }
+  Serial.println(imuOk ? "[hal] IMU OK: shake to wake" : "[hal] IMU NOT FOUND: touch wakes the screen");
   bootUs = esp_timer_get_time();
 
   // Тач (последовательность инициализации — как в примерах Waveshare)
@@ -209,20 +213,30 @@ static void screen_off() {
 bool hal_screen_is_on() { return screenOn; }
 
 // Тряска: ускорение заметно отличается от обычной силы тяжести (1 g).
-// Будим, если трясут непрерывно SHAKE_WAKE_MS (пауза дольше 400 мс — счёт заново).
+// Будим, если трясут непрерывно SHAKE_WAKE_MS (пауза дольше SHAKE_GAP_MS — счёт заново).
+// Раз в секунду в Serial печатается самая сильная тряска за эту секунду — для настройки порога.
+#define SHAKE_GAP_MS 500
 static void shake_poll() {
-  static uint32_t lastRead = 0, shakeStart = 0, lastHit = 0;
+  static uint32_t lastRead = 0, shakeStart = 0, lastHit = 0, lastLog = 0;
+  static float peak = 0;
+  static int fails = 0;
   uint32_t now = millis();
   if (now - lastRead < 20) return;     // ~50 раз в секунду
   lastRead = now;
   float x, y, z;
-  if (!imu.getAccelerometer(x, y, z)) return;
+  if (!imu.getAccelerometer(x, y, z)) { fails++; return; }
   float dev = fabsf(sqrtf(x * x + y * y + z * z) - 1.0f);
+  if (dev > peak) peak = dev;
+  if (now - lastLog >= 1000) {
+    Serial.printf("[shake] peak %.2f g (need > %.2f), shaking %lu ms, read errors %d\n",
+                  peak, (float)SHAKE_THRESHOLD_G, shakeStart ? (unsigned long)(now - shakeStart) : 0UL, fails);
+    peak = 0; fails = 0; lastLog = now;
+  }
   if (dev > SHAKE_THRESHOLD_G) {
     if (!shakeStart) shakeStart = now;
     lastHit = now;
   }
-  if (shakeStart && now - lastHit > 400) shakeStart = 0;
+  if (shakeStart && now - lastHit > SHAKE_GAP_MS) shakeStart = 0;
   if (shakeStart && now - shakeStart >= SHAKE_WAKE_MS) {
     shakeStart = 0;
     Serial.println("[hal] shake -> wake");
@@ -230,12 +244,28 @@ static void shake_poll() {
   }
 }
 
+// Кнопка PWR (короткое нажатие) — опрашиваем PMU по I2C раз в 200 мс
+static void pwr_key_poll() {
+  static uint32_t last = 0;
+  if (millis() - last < 200) return;
+  last = millis();
+  pmu.getIrqStatus();
+  if (pmu.isPekeyShortPressIrq()) {
+    Serial.println("[hal] PWR key -> wake");
+    hal_screen_wake();
+  }
+  pmu.clearIrqStatus();
+}
+
 void hal_loop() {
   lv_timer_handler();
   if (screenOn && lv_disp_get_inactive_time(NULL) > SCREEN_TIMEOUT_MS) screen_off();
+  if (!screenOn) {
 #if SHAKE_TO_WAKE
-  if (!screenOn && imuOk) shake_poll();
+    if (imuOk) shake_poll();
 #endif
+    if (pmuOk) pwr_key_poll();
+  }
 }
 
 uint32_t hal_now() { return bootEpoch + (uint32_t)((esp_timer_get_time() - bootUs) / 1000000); }

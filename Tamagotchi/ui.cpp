@@ -510,24 +510,26 @@ void ui_init(Pet *p) {
   aodScr = lv_obj_create(NULL);
   lv_obj_set_style_bg_color(aodScr, C_BG, 0);
   lv_obj_clear_flag(aodScr, LV_OBJ_FLAG_SCROLLABLE);
+  // Колонка по размеру содержимого: её центр = центр экрана (плюс небольшой сдвиг против выгорания)
   aodBox = lv_obj_create(aodScr);
   lv_obj_remove_style_all(aodBox);
-  lv_obj_set_size(aodBox, 300, 140);
+  lv_obj_set_size(aodBox, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+  lv_obj_set_flex_flow(aodBox, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_flex_align(aodBox, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_style_pad_row(aodBox, 6, 0);
   lv_obj_center(aodBox);
   aodTime = lv_label_create(aodBox);
   lv_obj_set_style_text_font(aodTime, &lv_font_montserrat_48, 0);
   lv_obj_set_style_text_color(aodTime, lv_color_hex(0xD8D8E0), 0);
-  lv_obj_align(aodTime, LV_ALIGN_TOP_MID, 0, 0);
   aodDate = lv_label_create(aodBox);
   lv_obj_set_style_text_font(aodDate, &lv_font_montserrat_20, 0);
   lv_obj_set_style_text_color(aodDate, lv_color_hex(0x8A8A9A), 0);
-  lv_obj_align(aodDate, LV_ALIGN_TOP_MID, 0, 62);
 #if SHAKE_TO_WAKE
   aodHint = lv_label_create(aodBox);
   lv_label_set_text(aodHint, "shake to wake");
   lv_obj_set_style_text_font(aodHint, &lv_font_montserrat_14, 0);
   lv_obj_set_style_text_color(aodHint, lv_color_hex(0x5A5A6A), 0);
-  lv_obj_align(aodHint, LV_ALIGN_TOP_MID, 0, 104);
+  lv_obj_set_style_pad_top(aodHint, 12, 0);
 #endif
 
   lv_timer_create(blink_cb, 3000, NULL);
