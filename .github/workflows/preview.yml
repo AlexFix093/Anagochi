@@ -11,6 +11,11 @@ on:
 permissions:
   contents: write
 
+# Новая сборка отменяет незаконченные старые, чтобы старый .exe не перезаписал свежий
+concurrency:
+  group: windows-preview
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -30,7 +35,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # Загружаем, только если этот коммит всё ещё последний в main
+          latest=$(gh api "repos/${{ github.repository }}/commits/main" --jq .sha)
+          if [ "$latest" != "${{ github.sha }}" ]; then
+            echo "Есть более новый коммит ($latest) — эту сборку не публикуем"; exit 0
+          fi
           gh release view preview >/dev/null 2>&1 || \
             gh release create preview --prerelease --title "Anagochi Preview (Windows)" \
               --notes "Скачайте AnagochiPreview.exe и запустите. Обновляется автоматически при каждом изменении кода."
           gh release upload preview build/AnagochiPreview.exe --clobber
+          gh release edit preview --notes "Скачайте AnagochiPreview.exe и запустите. Сборка из коммита ${GITHUB_SHA::7} ($(date -u '+%Y-%m-%d %H:%M') UTC)."
