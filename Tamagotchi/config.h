@@ -22,6 +22,7 @@ static const char *const LOVE_NOTES[] = {
 #define SOUND_BRIGHT          40       // тембр 0..100: 0 = мягкий, 100 = звонкий 8-бит (громче на слух)
 
 // --- Экран ---
+#define SCREEN_BG_COLOR       0x3A3A44 // фон главного экрана (0x000000 — чёрный, экономнее для AMOLED)
 #define SCREEN_BRIGHTNESS     200      // 0..255
 #define SCREEN_TIMEOUT_MS     30000    // через 30 с без касаний — режим ожидания
 #define AOD_ENABLED           1        // 1 = в ожидании показывать часы и дату, 0 = гасить экран

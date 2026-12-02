@@ -624,7 +624,7 @@ static void sound_hold_cb(lv_event_t *e) {
 void ui_init(Pet *p) {
   pet = p;
   lv_obj_t *scr = lv_scr_act();
-  lv_obj_set_style_bg_color(scr, C_BG, 0);
+  lv_obj_set_style_bg_color(scr, lv_color_hex(SCREEN_BG_COLOR), 0);   // фон главного экрана (config.h)
   lv_obj_clear_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
 
   // Шкалы по верхнему краю: сытость, радость, чистота, энергия
