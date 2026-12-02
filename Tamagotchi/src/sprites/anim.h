@@ -8,6 +8,8 @@ extern "C" {
 // относительно положения обычного яйца (выровненного по низу-центру), чтобы точки опоры совпали.
 typedef struct { const uint8_t *data; int w, h, ox, oy; } AnimFrame;
 typedef struct { const AnimFrame *frames; int count; } Anim;
+extern const Anim anim_wobble;
+#define HAVE_ANIM_WOBBLE 1
 #ifdef __cplusplus
 }
 #endif
