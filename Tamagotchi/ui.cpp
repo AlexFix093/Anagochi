@@ -374,8 +374,7 @@ static void egg_wobble(bool strong) {
 static void wobble_timer_cb(lv_timer_t *t) {
   lv_timer_set_period(t, 15000 + random(5000));        // раз в 15–20 секунд
   if (curStage == STAGE_EGG && !pet->state().sleeping && !wobbling) {
-    if (wobCount) wobble_play();                       // нарисованная анимация (art/egg/wobble)
-    else egg_wobble(false);                            // запасной вариант — поворот кодом
+    if (wobCount) wobble_play();                       // нарисованная анимация (art/egg/wobble); без кадров — не качается
   }
 }
 
