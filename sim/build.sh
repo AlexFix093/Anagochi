@@ -13,7 +13,7 @@ mkdir -p "$OBJ"
 
 # lvgl.h ищем как <lvgl.h> — нужна папка, внутри которой лежит lvgl/
 LVGL_PARENT="$(cd "$LVGL_DIR/.." && pwd)"
-INC=(-DLV_CONF_INCLUDE_SIMPLE -D_POSIX_THREAD_SAFE_FUNCTIONS=200112L -I"$ROOT/sim" -I"$ROOT/sim/stubs" -I"$ROOT/Tamagotchi" -I"$LVGL_DIR" -I"$LVGL_PARENT")
+INC=(-DLV_CONF_INCLUDE_SIMPLE -D_POSIX_THREAD_SAFE_FUNCTIONS=200112L -I"$ROOT/Tamagotchi/src/sprites" -I"$ROOT/sim" -I"$ROOT/sim/stubs" -I"$ROOT/Tamagotchi" -I"$LVGL_DIR" -I"$LVGL_PARENT")
 
 echo "LVGL…"
 find "$LVGL_DIR/src" -name '*.c' | while read -r f; do

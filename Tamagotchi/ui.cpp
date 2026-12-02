@@ -15,6 +15,7 @@
 #endif
 #include "src/sprites/sprites.h"
 #include "src/sprites/ui_bars.h"
+#include "src/sprites/anim.h"
 
 static Pet *pet;
 
@@ -254,8 +255,80 @@ static void shy_ready(lv_anim_t *) {
   wobbling = false;
 }
 
+// ---- покачивание кадрами (art/egg/wobble) ----
+// Кадры хранятся в исходном размере; при запуске один раз увеличиваются ×3 в PSRAM.
+// Во время игры анимации просто переключаются готовые картинки — процессору почти ничего не стоит.
+#define WOBBLE_FPS 12
+static lv_img_dsc_t *wobFrames = nullptr;
+static int  wobCount = 0, wobIdx = -1;
+static lv_timer_t *wobTimer = nullptr;
+
+static void egg_show_idle() {
+  lv_img_set_src(eggImg, &spr_egg_idle_0);
+  lv_obj_align(eggImg, LV_ALIGN_BOTTOM_MID, 0, 0);
+  lv_img_set_pivot(eggImg, spr_egg_idle_0.header.w / 2, spr_egg_idle_0.header.h - 1);
+}
+
+static bool wobble_frames_init() {
+#ifdef HAVE_ANIMS
+  const Anim &an = anim_wobble;
+  wobFrames = (lv_img_dsc_t *)calloc(an.count, sizeof(lv_img_dsc_t));
+  if (!wobFrames) return false;
+  for (int i = 0; i < an.count; i++) {
+    const AnimFrame &f = an.frames[i];
+    const int W = f.w * 3, H = f.h * 3;
+    uint8_t *buf = (uint8_t *)alloc_big((size_t)W * H * 3);
+    if (!buf) { wobCount = 0; return false; }
+    for (int y = 0; y < f.h; y++)
+      for (int x = 0; x < f.w; x++) {
+        const uint8_t *p = f.data + (y * f.w + x) * 3;
+        for (int dy = 0; dy < 3; dy++) {
+          uint8_t *o = buf + ((size_t)(y * 3 + dy) * W + x * 3) * 3;
+          for (int dx = 0; dx < 3; dx++, o += 3) { o[0] = p[0]; o[1] = p[1]; o[2] = p[2]; }
+        }
+      }
+    lv_img_dsc_t &d = wobFrames[i];
+    d.header.cf = LV_IMG_CF_TRUE_COLOR_ALPHA;
+    d.header.w = W;
+    d.header.h = H;
+    d.data_size = (uint32_t)W * H * 3;
+    d.data = buf;
+    wobCount = i + 1;
+  }
+  return true;
+#else
+  return false;
+#endif
+}
+
+static void wobble_stop() {
+  if (wobTimer) { lv_timer_del(wobTimer); wobTimer = nullptr; }
+  if (wobIdx >= 0) { wobIdx = -1; egg_show_idle(); }
+  wobbling = false;
+}
+
+static void wobble_tick(lv_timer_t *) {
+#ifdef HAVE_ANIMS
+  if (++wobIdx >= wobCount) { wobble_stop(); return; }
+  const AnimFrame &f = anim_wobble.frames[wobIdx];
+  lv_img_set_src(eggImg, &wobFrames[wobIdx]);
+  lv_obj_align(eggImg, LV_ALIGN_BOTTOM_MID, f.ox, f.oy);   // точка опоры остаётся на месте
+#endif
+}
+
+static void wobble_play() {
+  if (!wobCount || curStage != STAGE_EGG) return;
+  wobble_stop();
+  wobbling = true;
+  wobIdx = -1;
+  wobble_tick(nullptr);
+  wobTimer = lv_timer_create(wobble_tick, 1000 / WOBBLE_FPS, NULL);
+}
+
 static void egg_shy(int touchX) {
   if (curStage != STAGE_EGG) return;
+  wobble_stop();                                       // покачивание кадрами прерываем
+  egg_show_idle();
   lv_area_t a;
   lv_obj_get_coords(eggImg, &a);
   shyDir = (touchX < (a.x1 + a.x2) / 2) ? 1 : -1;      // отклоняется в сторону от пальца
@@ -300,7 +373,10 @@ static void egg_wobble(bool strong) {
 
 static void wobble_timer_cb(lv_timer_t *t) {
   lv_timer_set_period(t, 15000 + random(5000));        // раз в 15–20 секунд
-  if (curStage == STAGE_EGG && !pet->state().sleeping && !wobbling) egg_wobble(false);
+  if (curStage == STAGE_EGG && !pet->state().sleeping && !wobbling) {
+    if (wobCount) wobble_play();                       // нарисованная анимация (art/egg/wobble)
+    else egg_wobble(false);                            // запасной вариант — поворот кодом
+  }
 }
 
 // ---------------- Внешний вид ----------------
@@ -557,6 +633,10 @@ void ui_init(Pet *p) {
   lv_obj_add_flag(shyImg, LV_OBJ_FLAG_HIDDEN);
   lv_obj_clear_flag(shyImg, LV_OBJ_FLAG_CLICKABLE);
   lv_timer_create(wobble_timer_cb, 15000, NULL);
+  wobble_frames_init();
+#ifdef ARDUINO
+  Serial.printf("[ui] wobble: %d drawn frames\n", wobCount);
+#endif
 
   eyeL   = make_circle(body, 18, 26, C_EYE);
   eyeR   = make_circle(body, 18, 26, C_EYE);

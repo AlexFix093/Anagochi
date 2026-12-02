@@ -258,12 +258,111 @@ extern const uint8_t ui_bars_empty[], ui_bars_full[], ui_bars_label[];
     return True
 
 
+# ---------------- Покадровые анимации (папка с PNG -> один C-файл) ----------------
+# Кадры хранятся в исходном размере (1 пиксель арта), обрезанными по содержимому; увеличивает ×3 плата.
+# Кадры выравниваются по "точке опоры" — нижней точке яйца, которой оно касается земли, — поэтому
+# разный размер холста при экспорте не важен. Цвета приводятся к палитре egg_idle_0 (без сглаживания).
+# (папка в art/, имя в коде, проигрывать в обратном порядке номеров)
+ANIMS = [("egg/wobble", "anim_wobble", True)]
+ANIM_REF = "egg/egg_idle_0.png"     # кадр "стоит ровно": к нему привязывается точка опоры
+
+
+def _frame_num(p: pathlib.Path) -> int:
+    m = re.findall(r"\d+", p.stem)
+    return int(m[-1]) if m else 0
+
+
+def _anchor(im: Image.Image):
+    """Точка опоры: середина самого нижнего ряда видимых пикселей (x, y — под этим рядом)."""
+    a = im.getchannel("A")
+    w, h = im.size
+    px = a.load()
+    for y in range(h - 1, -1, -1):
+        xs = [x for x in range(w) if px[x, y] >= 128]
+        if xs:
+            return (min(xs) + max(xs) + 1) / 2.0, y + 1
+    return w / 2.0, h
+
+
+def make_anim(folder: pathlib.Path, name: str, reverse: bool):
+    import math
+    files = sorted(folder.glob("*.png"), key=_frame_num, reverse=reverse)
+    if not files:
+        return False
+    ref = Image.open(ART / ANIM_REF).convert("RGBA")
+    palette = sorted({p[:3] for p in ref.getdata() if p[3] >= 128})
+
+    def snap(c, cache={}):
+        if c not in cache:
+            cache[c] = min(palette, key=lambda q: (q[0] - c[0]) ** 2 + (q[1] - c[1]) ** 2 + (q[2] - c[2]) ** 2)
+        return cache[c]
+
+    rax, ray = _anchor(ref)
+    rw, rh = ref.size
+    frames = []
+    for f in files:
+        im = Image.open(f).convert("RGBA")
+        ax, ay = _anchor(im)
+        bb = im.getbbox()
+        im = im.crop(bb)
+        # сдвиг (в точках экрана) картинки, выровненной по низу-центру, чтобы точки опоры совпали
+        w, h = im.size
+        ax -= bb[0]; ay -= bb[1]
+        ox = round(((rax - rw / 2.0) - (ax - w / 2.0)) * SCALE)
+        oy = round(((ray - rh) - (ay - h)) * SCALE)
+        data = bytearray()
+        for r, g, b, a in im.getdata():
+            if a < 128:
+                data += b"\x00\x00\x00"
+            else:
+                r, g, b = snap((r, g, b))
+                c = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
+                data += bytes((c & 0xFF, c >> 8, 255))
+        frames.append((f.name, w, h, ox, oy, data))
+
+    def arr(n, data):
+        rows = ["  " + ",".join(f"0x{v:02x}" for v in data[i:i + 32]) + "," for i in range(0, len(data), 32)]
+        return f"static const uint8_t {n}[] = {{\n" + "\n".join(rows) + "\n};\n"
+
+    parts = [f"// Сгенерировано tools/png2lvgl.py из art/{folder.relative_to(ART).as_posix()}/ — не редактировать вручную",
+             "#include \"anim.h\"", ""]
+    for i, (_, w, h, ox, oy, data) in enumerate(frames):
+        parts.append(arr(f"{name}_{i}", data))
+    parts.append(f"static const AnimFrame {name}_frames[] = {{")
+    for i, (fname, w, h, ox, oy, _) in enumerate(frames):
+        parts.append(f"  {{ {name}_{i}, {w}, {h}, {ox}, {oy} }},   // {fname}")
+    parts.append("};")
+    parts.append(f"const Anim {name} = {{ {name}_frames, {len(frames)} }};")
+    (OUT / f"{name}.c").write_text("\n".join(parts) + "\n", encoding="utf-8")
+    hdr = (OUT / "anim.h")
+    hdr.write_text("""// Сгенерировано tools/png2lvgl.py — не редактировать вручную
+#pragma once
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+// Кадр в исходном размере (RGB565 + альфа, 3 байта на пиксель). ox/oy — сдвиг в точках экрана
+// относительно положения обычного яйца (выровненного по низу-центру), чтобы точки опоры совпали.
+typedef struct { const uint8_t *data; int w, h, ox, oy; } AnimFrame;
+typedef struct { const AnimFrame *frames; int count; } Anim;
+""" + "".join(f"extern const Anim {n};\n" for _, n, _ in ANIMS) + """#define HAVE_ANIMS 1
+#ifdef __cplusplus
+}
+#endif
+""", encoding="utf-8")
+    total = sum(len(f[5]) for f in frames)
+    print(f"  art/{folder.relative_to(ART).as_posix()}/ -> {name}.c ({len(frames)} кадров, {total // 1024} КБ)")
+    return True
+
+
 def main() -> int:
     OUT.mkdir(parents=True, exist_ok=True)
-    for old in list(OUT.glob("spr_*.c")) + list(OUT.glob("ui_bars.*")):
+    for old in list(OUT.glob("spr_*.c")) + list(OUT.glob("ui_bars.*")) + list(OUT.glob("anim_*.*")):
         old.unlink()
+    anim_dirs = {(ART / d).resolve() for d, _, _ in ANIMS}
     pngs = sorted(p for p in ART.rglob("*.png")
                   if "templates" not in p.parts            # шаблоны не конвертируем
+                  and p.parent.resolve() not in anim_dirs  # кадры анимаций — отдельным форматом (make_anim)
                   and not p.stem.startswith("ui_bars_"))   # полоски — отдельным форматом (make_bars)
     if not pngs:
         print("В art/ нет PNG")
@@ -284,6 +383,8 @@ def main() -> int:
     header += ["", "#ifdef __cplusplus", "}", "#endif", ""]
     (OUT / "sprites.h").write_text("\n".join(header), encoding="utf-8")
     make_bars()
+    for d, name, reverse in ANIMS:
+        make_anim(ART / d, name, reverse)
     print(f"Готово: {len(names)} спрайт(ов) в {OUT.relative_to(ROOT).as_posix()}")
     return 0
 
