@@ -20,6 +20,12 @@ static const char *const LOVE_NOTES[] = {
 // --- Отладка ---
 #define PERF_LOG              1        // 1 = раз в 2 с печатать в Serial частоту кадров и загрузку
 
+// --- Вибрация (DRV2605L на IO17/IO18) ---
+#define HAPTICS_ENABLED       1        // 0 — выключить вибрацию совсем
+#define HAPTICS_MOTOR_LRA     0        // 0 = ERM (обычный моторчик с грузиком), 1 = LRA
+#define HAPTICS_SDA           17       // IO17 на разъёме
+#define HAPTICS_SCL           18       // IO18 на разъёме
+
 // --- Звук ---
 #define SOUND_VOLUME          100      // громкость 0..100 (100 = максимум без искажений)
 #define SOUND_BRIGHT          40       // тембр 0..100: 0 = мягкий, 100 = звонкий 8-бит (громче на слух)

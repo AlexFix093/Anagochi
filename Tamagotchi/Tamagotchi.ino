@@ -12,6 +12,7 @@
 #include "pet.h"
 #include "ui.h"
 #include "audio.h"
+#include "haptics.h"
 
 static Pet pet;
 
@@ -19,7 +20,8 @@ void setup() {
   Serial.begin(115200);
   randomSeed(esp_random());
   hal_init();
-  audio_init();             // после hal_init: кодеку нужна шина I2C
+  audio_init();
+  haptics_init();           // вибрация на отдельной шине IO17/IO18             // после hal_init: кодеку нужна шина I2C
   pet.begin(hal_now());
   ui_init(&pet);
   hal_set_idle_cb(ui_set_aod);

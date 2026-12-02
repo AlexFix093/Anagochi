@@ -4,6 +4,7 @@
 #include "hal.h"
 #include "config.h"
 #include "audio.h"
+#include "haptics.h"
 #include <Arduino.h>
 #include <lvgl.h>
 #include <time.h>
@@ -394,11 +395,11 @@ static void action_cb(lv_event_t *e) {
   if (r == RES_SLEEPING) say("Zzz... (sleeping)");
   if (r == RES_FULL)     say("I'm full!");
   if (r == RES_TIRED)    say("Too tired...");
-  if (r != RES_OK) audio_play(SFX_NO);
+  if (r != RES_OK) { audio_play(SFX_NO); haptics_play(HAP_NO); }
   else switch (act) {
-    case A_FEED:  audio_play(SFX_EAT);   break;
-    case A_PLAY:  audio_play(SFX_PLAY);  break;
-    case A_CLEAN: audio_play(SFX_CLEAN); break;
+    case A_FEED:  audio_play(SFX_EAT);   haptics_play(HAP_EAT);  break;
+    case A_PLAY:  audio_play(SFX_PLAY);  haptics_play(HAP_PLAY); break;
+    case A_CLEAN: audio_play(SFX_CLEAN); haptics_play(HAP_WASH); break;
     case A_SLEEP: audio_play(pet->state().sleeping ? SFX_SLEEP : SFX_WAKE); break;
   }
   if (r == RES_OK && act != A_SLEEP) jump();
@@ -424,9 +425,11 @@ static void pet_tap_cb(lv_event_t *) {
     const size_t n = sizeof(LOVE_NOTES) / sizeof(LOVE_NOTES[0]);
     say(LOVE_NOTES[random((long)n)]);
     audio_play(SFX_LOVE);
+    haptics_play(HAP_LOVE);
   } else {
     say("<3");
     audio_play(SFX_TAP);
+    haptics_play(HAP_PET);
   }
 }
 
@@ -436,6 +439,7 @@ static void anim_img_zoom(void *o, int32_t v) { lv_img_set_zoom((lv_obj_t *)o, (
 static void img_button_press_cb(lv_event_t *e) {
   lv_obj_t *b = lv_event_get_target(e);
   const bool down = lv_event_get_code(e) == LV_EVENT_PRESSED;
+  if (down) haptics_play(HAP_TICK);
   lv_anim_del(b, anim_img_zoom);
   lv_anim_t a;
   lv_anim_init(&a);
@@ -671,6 +675,7 @@ void ui_set_aod(bool on) {
     lv_scr_load(aodScr);
   } else {
     lv_scr_load(mainScr);
+    haptics_play(HAP_WAKE);
   }
 }
 

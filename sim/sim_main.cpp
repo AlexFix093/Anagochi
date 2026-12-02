@@ -22,6 +22,7 @@
 #include "pet.h"
 #include "ui.h"
 #include "audio.h"
+#include "haptics.h"
 #include "config.h"
 
 #define W 466
@@ -50,6 +51,9 @@ static void go_idle() { if (!idle) { idle = true; if (idleCb) idleCb(true); } }
 void hal_init() {}
 void hal_loop() {}
 
+void haptics_init() {}
+void haptics_play(Hap) {}
+bool haptics_ok() { return false; }
 void audio_init() {}
 void audio_play(Sfx) {}
 static bool soundOn = true;
