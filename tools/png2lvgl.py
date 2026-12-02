@@ -104,7 +104,12 @@ def convert(png: pathlib.Path, im: Image.Image = None, name: str = None) -> str:
         if bb:
             im = im.crop(bb)
         side = max(im.size)
-        scale = max(1, min(4, round(72 / side)))
+        k = 72 / side
+        if abs(k - round(k)) < 0.1 and round(k) >= 1:
+            scale = int(round(k))                  # близко к целому — чёткое увеличение
+        else:                                      # иначе плавно подгоняем ровно под 72 точки
+            im = im.resize((round(im.width * k), round(im.height * k)), Image.LANCZOS)
+            scale = 1
     im = im.resize((im.width * scale, im.height * scale), Image.NEAREST)
     w, h = im.size
     data = bytearray()
