@@ -164,7 +164,7 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       mouseDown = true; SetCapture(h);
       if (idle) {
         swallow = true;                  // в режиме часов касание не будит (SHAKE_TO_WAKE)
-        if (!SHAKE_TO_WAKE) hal_screen_wake();
+        if (!SHAKE_TO_WAKE || TOUCH_WAKE) hal_screen_wake();
       } else {
         lastInput = GetTickCount();
       }

@@ -74,7 +74,7 @@ static void touch_read_cb(lv_indev_drv_t *, lv_indev_data_t *data) {
   if (!screenOn) {
     // Режим ожидания. С датчиком движения касания игнорируем — будит тряска (или кнопка PWR).
     // Если датчика нет — будит касание, иначе экран было бы не вернуть.
-    if (SHAKE_TO_WAKE && imuOk) {
+    if (SHAKE_TO_WAKE && imuOk && !TOUCH_WAKE) {
       wasPressed = false;
       return;
     }

@@ -812,7 +812,7 @@ void ui_init(Pet *p) {
   lv_obj_set_style_text_color(aodDate, lv_color_hex(0x8A8A9A), 0);
 #if SHAKE_TO_WAKE
   aodHint = lv_label_create(aodBox);
-  lv_label_set_text(aodHint, "shake to wake");
+  lv_label_set_text(aodHint, TOUCH_WAKE ? "tap or shake to wake" : "shake to wake");
   lv_obj_set_style_text_font(aodHint, &lv_font_montserrat_14, 0);
   lv_obj_set_style_text_color(aodHint, lv_color_hex(0x5A5A6A), 0);
   lv_obj_set_style_pad_top(aodHint, 12, 0);
