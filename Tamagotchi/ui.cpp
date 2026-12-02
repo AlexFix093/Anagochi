@@ -589,6 +589,21 @@ static void pet_tap_cb(lv_event_t *) {
   }
 }
 
+// Кнопка целиком картинкой (art/ui/ui_button_*.png): нажатие — чуть уменьшается и темнеет
+static lv_obj_t *make_image_button(int x, int y, const lv_img_dsc_t *img, Action act) {
+  lv_obj_t *b = lv_img_create(lv_scr_act());
+  lv_img_set_src(b, img);
+  lv_img_set_antialias(b, false);
+  lv_obj_align(b, LV_ALIGN_CENTER, x, y);
+  lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_set_ext_click_area(b, 6);
+  lv_obj_set_style_transform_zoom(b, 236, LV_STATE_PRESSED);          // 92% при нажатии
+  lv_obj_set_style_img_recolor(b, lv_color_black(), LV_STATE_PRESSED);
+  lv_obj_set_style_img_recolor_opa(b, LV_OPA_20, LV_STATE_PRESSED);
+  lv_obj_add_event_cb(b, action_cb, LV_EVENT_CLICKED, (void *)(intptr_t)act);
+  return b;
+}
+
 // Кнопка: кружок с надписью, или с иконкой вместо надписи (если нарисована, см. art/ui/ui_btn_*.png)
 static lv_obj_t *make_button(int x, int y, const char *text, lv_color_t c, Action act,
                              const lv_img_dsc_t *icon = nullptr) {
@@ -727,7 +742,9 @@ void ui_init(Pet *p) {
   // Кнопки — дугой по нижнему краю (радиус ~170 от центра)
   // Три кнопки по дуге снизу, симметрично: 120°, 90°, 60° на радиусе 165
   // (сон кнопкой не управляется — яйцо засыпает само, см. ROADMAP)
-#ifdef HAVE_SPR_UI_BTN_FOOD
+#if defined(HAVE_SPR_UI_BUTTON_FOOD)
+  make_image_button(-83, 143, &spr_ui_button_food, A_FEED);
+#elif defined(HAVE_SPR_UI_BTN_FOOD)
   make_button( -83, 143, "EAT",  C_SATIETY, A_FEED, &spr_ui_btn_food);
 #else
   make_button( -83, 143, "EAT",  C_SATIETY, A_FEED);

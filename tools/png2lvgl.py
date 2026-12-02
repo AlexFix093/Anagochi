@@ -97,6 +97,14 @@ def convert(png: pathlib.Path, im: Image.Image = None, name: str = None) -> str:
     if png.stem.startswith("ui_btn_"):
         im = fit_icon(im)
         scale = BTN_ICON_SCALE
+    elif png.stem.startswith("ui_button_"):
+        # Кнопка целиком (кружок + рисунок): обрезаем пустые края и берём целое увеличение,
+        # при котором кнопка ближе всего к нынешним 72 точкам (36 px -> ×2, 24 px -> ×3)
+        bb = im.getbbox()
+        if bb:
+            im = im.crop(bb)
+        side = max(im.size)
+        scale = max(1, min(4, round(72 / side)))
     im = im.resize((im.width * scale, im.height * scale), Image.NEAREST)
     w, h = im.size
     data = bytearray()
