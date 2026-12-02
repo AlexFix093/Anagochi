@@ -12,6 +12,7 @@
 #include <esp_heap_caps.h>
 #endif
 #include "src/sprites/sprites.h"
+#include "src/sprites/ui_bars.h"
 
 static Pet *pet;
 
@@ -23,7 +24,70 @@ static Pet *pet;
 
 #define PET_Y      (-30)     // центр питомца чуть выше центра экрана
 
-static lv_obj_t *arcSatiety, *arcFun, *arcHygiene;
+static lv_obj_t *arcSatiety, *arcFun, *arcHygiene;   // запасной вариант, если нет памяти под пиксельные полоски
+
+// ---------------- Пиксельные полоски (art/ui/ui_bars_*.png) ----------------
+// Картинки хранятся в исходном размере; здесь собираем кадр ×3: пустые полоски + горящие ячейки.
+// Каждая ячейка = 20%. Боковые полоски гаснут сверху вниз (с концов у часов), средняя — справа налево.
+#define BARS_SCALE 3
+static const bool BAR_REVERSE[3] = { false, false, true };
+static lv_obj_t    *barsObj = nullptr;
+static lv_img_dsc_t barsImg;
+static uint8_t     *barsBuf = nullptr;
+static int          barsLit[3] = { -1, -1, -1 };
+
+static void *alloc_big(size_t n);
+
+static bool bars_init(lv_obj_t *parent) {
+  const int W = ui_bars_w * BARS_SCALE, H = ui_bars_h * BARS_SCALE;
+  barsBuf = (uint8_t *)alloc_big((size_t)W * H * 3);
+  if (!barsBuf) return false;
+  memset(&barsImg, 0, sizeof(barsImg));
+  barsImg.header.cf = LV_IMG_CF_TRUE_COLOR_ALPHA;
+  barsImg.header.w = W;
+  barsImg.header.h = H;
+  barsImg.data_size = (uint32_t)W * H * 3;
+  barsImg.data = barsBuf;
+  barsObj = lv_img_create(parent);
+  lv_obj_set_pos(barsObj, ui_bars_x * BARS_SCALE - 1, ui_bars_y * BARS_SCALE - 1);   // пиксель арта x -> точка 3x-1
+  return true;
+}
+
+static void bars_render() {
+  const int W = ui_bars_w * BARS_SCALE;
+  for (int y = 0; y < ui_bars_h; y++)
+    for (int x = 0; x < ui_bars_w; x++) {
+      const int i = y * ui_bars_w + x;
+      const uint8_t lab = ui_bars_label[i];
+      bool lit = false;
+      if (lab != 0xFF) {
+        int bar = lab / ui_bars_cells, cell = lab % ui_bars_cells;
+        if (BAR_REVERSE[bar]) cell = ui_bars_cells - 1 - cell;
+        lit = cell < barsLit[bar];
+      }
+      const uint8_t *p = (lit ? ui_bars_full : ui_bars_empty) + i * 3;
+      for (int dy = 0; dy < BARS_SCALE; dy++) {
+        uint8_t *o = barsBuf + ((size_t)(y * BARS_SCALE + dy) * W + x * BARS_SCALE) * 3;
+        for (int dx = 0; dx < BARS_SCALE; dx++, o += 3) { o[0] = p[0]; o[1] = p[1]; o[2] = p[2]; }
+      }
+    }
+  lv_img_cache_invalidate_src(&barsImg);
+  lv_img_set_src(barsObj, &barsImg);
+  lv_obj_invalidate(barsObj);
+}
+
+// Сколько ячеек горит: 100% — все 5, 80% — 4, ... любое значение больше 0 — хотя бы одна
+static int cells_for(float v) {
+  int n = (int)ceilf(v / (100.0f / ui_bars_cells) - 0.001f);
+  return n < 0 ? 0 : (n > ui_bars_cells ? ui_bars_cells : n);
+}
+
+static void bars_update(float a, float b, float c) {
+  int lit[3] = { cells_for(a), cells_for(b), cells_for(c) };
+  if (lit[0] == barsLit[0] && lit[1] == barsLit[1] && lit[2] == barsLit[2]) return;
+  memcpy(barsLit, lit, sizeof(lit));
+  bars_render();
+}
 static lv_obj_t *lblBubble, *lblZzz;
 static lv_obj_t *mainScr, *aodScr, *aodBox, *aodTime, *aodDate, *aodHint;   // экран "часы" в режиме ожидания
 static bool aodOn = false;
@@ -477,7 +541,6 @@ enum Action { A_FEED, A_PLAY, A_CLEAN, A_SLEEP };
 static void action_cb(lv_event_t *e) {
   hal_screen_wake();
   uint32_t now = hal_now();
-  if (pet->stage(now) == STAGE_EGG) { say("Still an egg..."); audio_play(SFX_NO); return; }
 
   Action act = (Action)(intptr_t)lv_event_get_user_data(e);
   PetResult r = RES_OK;
@@ -566,9 +629,11 @@ void ui_init(Pet *p) {
 
   // Шкалы по верхнему краю: сытость, радость, чистота, энергия
   // Три дуги симметрично относительно верха экрана (270°): по 44° с зазором 4°
-  arcSatiety = make_stat_arc(200, 244, C_SATIETY);
-  arcFun     = make_stat_arc(248, 292, C_FUN);
-  arcHygiene = make_stat_arc(296, 340, C_HYGIENE);
+  if (!bars_init(scr)) {                 // нет памяти — простые дуги вместо пиксельных полосок
+    arcSatiety = make_stat_arc(200, 244, C_SATIETY);
+    arcFun     = make_stat_arc(248, 292, C_FUN);
+    arcHygiene = make_stat_arc(296, 340, C_HYGIENE);
+  }
 
   mainScr = scr;
 
@@ -712,9 +777,13 @@ void ui_set_aod(bool on) {
 
 void ui_update(uint32_t now) {
   const PetState &s = pet->state();
-  lv_arc_set_value(arcSatiety, (int)s.satiety);
-  lv_arc_set_value(arcFun,     (int)s.fun);
-  lv_arc_set_value(arcHygiene, (int)s.hygiene);
+  if (barsObj) {
+    bars_update(s.satiety, s.fun, s.hygiene);
+  } else {
+    lv_arc_set_value(arcSatiety, (int)s.satiety);
+    lv_arc_set_value(arcFun,     (int)s.fun);
+    lv_arc_set_value(arcHygiene, (int)s.hygiene);
+  }
 
   if (aodOn) aod_update(now);
 

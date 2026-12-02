@@ -6,6 +6,7 @@
 //  Клавиши:  H — +1 час   D — +1 день   W — +1 неделя
 //            S — уложить/разбудить   R — новое яйцо (стереть сохранение)
 //            A — режим ожидания (часы)  — включается и сам через 30 с без мыши
+//            1 / 2 / 3 — минус 20% сытости / радости / чистоты,  0 — всё на 100%
 //            K — "потрясти" (будит из режима часов; клик мышью там не работает, как на плате)
 // =====================================================================
 #ifndef UNICODE
@@ -138,7 +139,7 @@ static void restart_pet() {
 
 static void update_title() {
   wchar_t t[200];
-  swprintf(t, 200, L"Anagochi Preview   |   время +%d ч   |   H +1ч  D +1день  W +1нед  S сон  A часы  K потрясти  R новое яйцо",
+  swprintf(t, 200, L"Anagochi Preview   |   время +%d ч   |   H +1ч  D +1день  W +1нед  S сон  A часы  K потрясти  1/2/3 −20%  0 всё 100%  R сброс",
            (int)(timeOffset / 3600));
   SetWindowTextW(hwnd, t);
 }
@@ -179,6 +180,8 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (wp == 'S') { pet.toggleSleep(); ui_update(hal_now()); }
       if (wp == 'A') { if (idle) hal_screen_wake(); else go_idle(); return 0; }
       if (wp == 'K') { hal_screen_wake(); return 0; }   // тряска
+      if (wp >= '1' && wp <= '3') { pet.debugAdd(wp - '1', -20); ui_update(hal_now()); }
+      if (wp == '0') { for (int i = 0; i < 3; i++) pet.debugAdd(i, 100); ui_update(hal_now()); }
       if (!idle) lastInput = GetTickCount();
       if (wp == 'R') { timeOffset = 0; restart_pet(); update_title(); }
       return 0;

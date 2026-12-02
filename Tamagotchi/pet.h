@@ -32,6 +32,7 @@ public:
   PetResult clean();
   PetResult toggleSleep();
   PetResult pat();                  // погладить
+  void debugAdd(int stat, float delta);   // для превью/отладки: 0 сытость, 1 радость, 2 чистота
 
   const PetState &state() const { return s; }
   PetStage stage(uint32_t now) const;

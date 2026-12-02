@@ -105,12 +105,16 @@ PetResult Pet::feed() {
 
 PetResult Pet::play() {
   if (s.sleeping) return RES_SLEEPING;
-  if (s.energy < 15) return RES_TIRED;
   s.fun     = clamp100(s.fun + 15);
-  s.energy  = clamp100(s.energy - 10);
   s.satiety = clamp100(s.satiety - 5);
   markDirty(); save();
   return RES_OK;
+}
+
+void Pet::debugAdd(int stat, float delta) {
+  float *v = stat == 0 ? &s.satiety : stat == 1 ? &s.fun : &s.hygiene;
+  *v = clamp100(*v + delta);
+  markDirty();
 }
 
 PetResult Pet::clean() {

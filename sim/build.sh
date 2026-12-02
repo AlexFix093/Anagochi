@@ -23,12 +23,12 @@ done | xargs -P"$(nproc)" -I{} sh -c '{}'
 
 echo "Спрайты…"
 for f in "$ROOT"/Tamagotchi/src/sprites/*.c; do
-  $CC -c -O2 -w "${INC[@]}" "$f" -o "$OBJ/$(basename "$f" .c).o"
+  $CC -c -O2 -w "${INC[@]}" "$f" -o "$OBJ/sprite_$(basename "$f" .c).o"
 done
 
 echo "Приложение…"
 $CXX -std=gnu++17 -O2 -Wall -Wno-unused-parameter -Wno-unused-variable -Wno-missing-field-initializers \
   "${INC[@]}" "$ROOT/sim/sim_main.cpp" "$ROOT/Tamagotchi/pet.cpp" "$ROOT/Tamagotchi/ui.cpp" \
-  "$OBJ"/lvgl_*.o "$OBJ"/spr_*.o \
+  "$OBJ"/lvgl_*.o "$OBJ"/sprite_*.o \
   -static -mwindows -lgdi32 -luser32 -o "$OUT/AnagochiPreview.exe"
 echo "Готово: $OUT/AnagochiPreview.exe"
