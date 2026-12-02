@@ -589,7 +589,9 @@ static void pet_tap_cb(lv_event_t *) {
   }
 }
 
-static lv_obj_t *make_button(int x, int y, const char *text, lv_color_t c, Action act) {
+// Кнопка: кружок с надписью, или с иконкой вместо надписи (если нарисована, см. art/ui/ui_btn_*.png)
+static lv_obj_t *make_button(int x, int y, const char *text, lv_color_t c, Action act,
+                             const lv_img_dsc_t *icon = nullptr) {
   lv_obj_t *b = lv_btn_create(lv_scr_act());
   lv_obj_set_size(b, 72, 72);
   lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
@@ -600,6 +602,17 @@ static lv_obj_t *make_button(int x, int y, const char *text, lv_color_t c, Actio
   lv_obj_set_style_shadow_width(b, 0, 0);
   lv_obj_align(b, LV_ALIGN_CENTER, x, y);
   lv_obj_add_event_cb(b, action_cb, LV_EVENT_CLICKED, (void *)(intptr_t)act);
+  if (icon) {
+    lv_obj_t *im = lv_img_create(b);
+    lv_img_set_src(im, icon);
+    lv_img_set_antialias(im, false);
+    const int maxSide = 54;                       // внутри кружка 72 с рамкой
+    int side = icon->header.w > icon->header.h ? icon->header.w : icon->header.h;
+    if (side > maxSide) lv_img_set_zoom(im, (uint16_t)(256 * maxSide / side));   // слишком большая — уменьшим
+    lv_obj_center(im);
+    lv_obj_clear_flag(im, LV_OBJ_FLAG_CLICKABLE);
+    return b;
+  }
   lv_obj_t *l = lv_label_create(b);
   lv_label_set_text(l, text);
   lv_obj_set_style_text_color(l, lv_color_white(), 0);
@@ -714,7 +727,11 @@ void ui_init(Pet *p) {
   // Кнопки — дугой по нижнему краю (радиус ~170 от центра)
   // Три кнопки по дуге снизу, симметрично: 120°, 90°, 60° на радиусе 165
   // (сон кнопкой не управляется — яйцо засыпает само, см. ROADMAP)
+#ifdef HAVE_SPR_UI_BTN_FOOD
+  make_button( -83, 143, "EAT",  C_SATIETY, A_FEED, &spr_ui_btn_food);
+#else
   make_button( -83, 143, "EAT",  C_SATIETY, A_FEED);
+#endif
   make_button(   0, 165, "PLAY", C_FUN,     A_PLAY);
   make_button(  83, 143, "WASH", C_HYGIENE, A_CLEAN);
 

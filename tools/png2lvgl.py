@@ -71,9 +71,29 @@ def make_inhale(im: Image.Image) -> Image.Image:
     return out
 
 
+BTN_ICON = 18   # иконки кнопок (art/ui/ui_btn_*.png): вписываем в 18×18 пикселей арта (54 точки)
+
+
+def fit_icon(im: Image.Image) -> Image.Image:
+    """Большую картинку уменьшаем до BTN_ICON по большей стороне; прозрачность — либо есть, либо нет."""
+    bb = im.getbbox()
+    if bb:
+        im = im.crop(bb)
+    side = max(im.size)
+    if side <= BTN_ICON:
+        return im
+    k = BTN_ICON / side
+    small = im.resize((max(1, round(im.width * k)), max(1, round(im.height * k))), Image.LANCZOS)
+    a = small.getchannel("A").point(lambda v: 255 if v >= 110 else 0)
+    small.putalpha(a)
+    return small
+
+
 def convert(png: pathlib.Path, im: Image.Image = None, name: str = None) -> str:
     if im is None:
         im = Image.open(png).convert("RGBA")
+        if png.stem.startswith("ui_btn_"):
+            im = fit_icon(im)
     im = im.resize((im.width * SCALE, im.height * SCALE), Image.NEAREST)
     w, h = im.size
     data = bytearray()
@@ -244,6 +264,7 @@ def main() -> int:
               "#pragma once", "#include <lvgl.h>", "",
               "#ifdef __cplusplus", 'extern "C" {', "#endif", ""]
     header += [f"extern const lv_img_dsc_t {n};" for n in names]
+    header += [""] + [f"#define HAVE_{n.upper()} 1" for n in names]   # код может проверить, есть ли картинка
     header += ["", "#ifdef __cplusplus", "}", "#endif", ""]
     (OUT / "sprites.h").write_text("\n".join(header), encoding="utf-8")
     make_bars()
