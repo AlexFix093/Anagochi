@@ -7,6 +7,7 @@
 //            S — уложить/разбудить   R — новое яйцо (стереть сохранение)
 //            A — режим ожидания (часы)  — включается и сам через 30 с без мыши
 //            1 / 2 / 3 — минус 20% сытости / радости / чистоты,  0 — всё на 100%
+//            J / U — в игре "Прогулка": +1 / +10 шагов
 //            K — "потрясти" (будит из режима часов; клик мышью там не работает, как на плате)
 // =====================================================================
 #ifndef UNICODE
@@ -23,6 +24,7 @@
 #include "ui.h"
 #include "audio.h"
 #include "haptics.h"
+#include "game_steps.h"
 #include "config.h"
 
 #define W 466
@@ -46,6 +48,9 @@ static void (*idleCb)(bool) = nullptr;
 static bool idle = false;
 static DWORD lastInput = 0;
 void hal_set_idle_cb(void (*cb)(bool)) { idleCb = cb; }
+static bool keepAwake = false;
+void hal_set_keep_awake(bool on) { keepAwake = on; lastInput = GetTickCount(); }
+bool hal_accel(float *, float *, float *) { return false; }
 void hal_screen_wake() { lastInput = GetTickCount(); if (idle) { idle = false; if (idleCb) idleCb(false); } }
 bool hal_screen_is_on() { return !idle; }
 static void go_idle() { if (!idle) { idle = true; if (idleCb) idleCb(true); } }
@@ -144,7 +149,7 @@ static void restart_pet() {
 
 static void update_title() {
   wchar_t t[200];
-  swprintf(t, 200, L"Anagochi Preview   |   время +%d ч   |   H +1ч  D +1день  W +1нед  S сон  A часы  K потрясти  1/2/3 −20%  0 всё 100%  R сброс",
+  swprintf(t, 200, L"Anagochi Preview   |   время +%d ч   |   H +1ч  D +1день  W +1нед  S сон  A часы  K потрясти  1/2/3 −20%  0 всё 100%  J/U шаги  R сброс",
            (int)(timeOffset / 3600));
   SetWindowTextW(hwnd, t);
 }
@@ -185,6 +190,8 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (wp == 'S') { pet.toggleSleep(); ui_update(hal_now()); }
       if (wp == 'A') { if (idle) hal_screen_wake(); else go_idle(); return 0; }
       if (wp == 'K') { hal_screen_wake(); return 0; }   // тряска
+      if (wp == 'J') { steps_game_debug_add(1); return 0; }    // шаг в игре "Прогулка"
+      if (wp == 'U') { steps_game_debug_add(10); return 0; }   // 10 шагов
       if (wp >= '1' && wp <= '3') { pet.debugAdd(wp - '1', -20); ui_update(hal_now()); }
       if (wp == '0') { for (int i = 0; i < 3; i++) pet.debugAdd(i, 100); ui_update(hal_now()); }
       if (!idle) lastInput = GetTickCount();
@@ -246,7 +253,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int show) {
     lv_tick_inc(now - last);
     last = now;
     lv_timer_handler();
-    if (!idle && !mouseDown && now - lastInput > SCREEN_TIMEOUT_MS) go_idle();
+    if (!idle && !mouseDown && !keepAwake && now - lastInput > SCREEN_TIMEOUT_MS) go_idle();
     if (now - lastSec >= 1000) {
       lastSec = now;
       pet.update(hal_now());

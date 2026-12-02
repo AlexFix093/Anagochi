@@ -13,6 +13,7 @@
 #include "ui.h"
 #include "audio.h"
 #include "haptics.h"
+#include "game_steps.h"
 
 static Pet pet;
 
@@ -32,6 +33,7 @@ void setup() {
 void loop() {
   static uint32_t lastTick = 0;
   hal_loop();
+  steps_game_loop();         // мини-игра: опрос датчика шагов
 
   if (millis() - lastTick >= 1000) {
     lastTick = millis();

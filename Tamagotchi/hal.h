@@ -10,5 +10,7 @@ int      hal_battery_percent();      // -1, если батарея не под�
 bool     hal_is_charging();
 bool     hal_usb_power();        // подключено питание по USB (заряжается или уже заряжена)
 void     hal_screen_wake();
-void     hal_set_idle_cb(void (*cb)(bool idle));   // вызывается при переходе в режим ожидания и обратно
+void     hal_set_idle_cb(void (*cb)(bool idle));
+void     hal_set_keep_awake(bool on);   // true — экран не уходит в режим часов (например, во время игры)
+bool     hal_accel(float *x, float *y, float *z);   // ускорение в g; false — датчика нет   // вызывается при переходе в режим ожидания и обратно
 bool     hal_screen_is_on();

@@ -17,6 +17,12 @@ static const char *const LOVE_NOTES[] = {
   "Thank you for caring",
 };
 
+// --- Игра "Прогулка" (кнопка PLAY) ---
+#define STEPS_GOAL            200      // сколько шагов пройти
+#define STEP_THRESHOLD_G      0.08f    // чувствительность: меньше — считает легче (и ложных шагов больше)
+#define STEP_MIN_MS           280      // не чаще одного шага за это время
+#define STEP_LOG              1        // печатать каждый шаг в Serial Monitor
+
 // --- Отладка ---
 #define SHOW_BATTERY          1        // временно: заряд батареи над яйцом
 #define PERF_LOG              1        // 1 = раз в 2 с печатать в Serial частоту кадров и загрузку

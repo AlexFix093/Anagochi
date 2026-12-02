@@ -29,6 +29,8 @@ static volatile bool touchIrq = false;
 static bool screenOn = true;
 static void (*idleCb)(bool) = nullptr;
 void hal_set_idle_cb(void (*cb)(bool)) { idleCb = cb; }
+static bool keepAwake = false;
+void hal_set_keep_awake(bool on) { keepAwake = on; if (on) lv_disp_trig_activity(NULL); }
 static bool swallowTouch = false;   // первое касание по тёмному экрану только будит
 
 static uint32_t bootEpoch  = 0;
@@ -281,7 +283,7 @@ void hal_loop() {
 #endif
     perfT0 = millis(); perfFrames = 0; perfBusy = 0; perfMax = 0; perfFlushUs = 0;
   }
-  if (screenOn && lv_disp_get_inactive_time(NULL) > SCREEN_TIMEOUT_MS) screen_off();
+  if (screenOn && !keepAwake && lv_disp_get_inactive_time(NULL) > SCREEN_TIMEOUT_MS) screen_off();
   if (!screenOn) {
 #if SHAKE_TO_WAKE
     if (imuOk) shake_poll();
@@ -298,4 +300,5 @@ int hal_battery_percent() {
 }
 
 bool hal_is_charging() { return pmuOk && pmu.isCharging(); }
+bool hal_accel(float *x, float *y, float *z) { return imuOk && imu.getAccelerometer(*x, *y, *z); }
 bool hal_usb_power() { return pmuOk && pmu.isVbusIn(); }

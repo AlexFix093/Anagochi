@@ -5,6 +5,7 @@
 #include "config.h"
 #include "audio.h"
 #include "haptics.h"
+#include "game_steps.h"
 #include <Arduino.h>
 #include <lvgl.h>
 #include <time.h>
@@ -385,6 +386,12 @@ static void action_cb(lv_event_t *e) {
   uint32_t now = hal_now();
 
   Action act = (Action)(intptr_t)lv_event_get_user_data(e);
+  if (act == A_PLAY) {                 // PLAY открывает мини-игру "Прогулка"
+    audio_play(SFX_PLAY);
+    haptics_play(HAP_PLAY);
+    steps_game_start(pet);
+    return;
+  }
   PetResult r = RES_OK;
   switch (act) {
     case A_FEED:  r = pet->feed();  if (r == RES_OK) say("Yummy!");     break;

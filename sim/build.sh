@@ -28,7 +28,7 @@ done
 
 echo "Приложение…"
 $CXX -std=gnu++17 -O2 -Wall -Wno-unused-parameter -Wno-unused-variable -Wno-missing-field-initializers \
-  "${INC[@]}" "$ROOT/sim/sim_main.cpp" "$ROOT/Tamagotchi/pet.cpp" "$ROOT/Tamagotchi/ui.cpp" \
+  "${INC[@]}" "$ROOT/sim/sim_main.cpp" "$ROOT/Tamagotchi/pet.cpp" "$ROOT/Tamagotchi/ui.cpp" "$ROOT/Tamagotchi/game_steps.cpp" \
   "$OBJ"/lvgl_*.o "$OBJ"/sprite_*.o \
   -static -mwindows -lgdi32 -luser32 -o "$OUT/AnagochiPreview.exe"
 echo "Готово: $OUT/AnagochiPreview.exe"
