@@ -263,7 +263,11 @@ extern const uint8_t ui_bars_empty[], ui_bars_full[], ui_bars_label[];
 # Кадры выравниваются по "точке опоры" — нижней точке яйца, которой оно касается земли, — поэтому
 # разный размер холста при экспорте не важен. Цвета приводятся к палитре egg_idle_0 (без сглаживания).
 # (папка в art/, имя в коде, проигрывать в обратном порядке номеров)
-ANIMS = [("egg/wobble", "anim_wobble", False)]   # False — по порядку номеров: 1, 2, 3…
+# (папка в art/, имя в коде, в обратном порядке?, выравнивание)
+#   выравнивание "anchor"       — искать точку опоры (низ яйца) на каждом кадре (для нарисованных вручную)
+#   выравнивание ("canvas", P)  — все кадры одного холста = спрайт яйца + запас P со всех сторон;
+#                                 положение берётся из холста, без поиска (кадры из tools/make_wobble.py)
+ANIMS = [("egg/wobble_auto", "anim_wobble", False, ("canvas", 8))]
 ANIM_REF = "egg/egg_idle_0.png"     # кадр "стоит ровно": к нему привязывается точка опоры
 
 
@@ -292,8 +296,8 @@ def write_anim_header(built):
 #ifdef __cplusplus
 extern "C" {
 #endif
-// Кадр в исходном размере (RGB565 + альфа, 3 байта на пиксель). ox/oy — сдвиг в точках экрана
-// относительно положения обычного яйца (выровненного по низу-центру), чтобы точки опоры совпали.
+// Кадр в исходном размере (RGB565 + альфа, 3 байта на пиксель). ox/oy — левый верхний угол кадра
+// в точках экрана относительно левого верхнего угла обычного яйца.
 typedef struct { const uint8_t *data; int w, h, ox, oy; } AnimFrame;
 typedef struct { const AnimFrame *frames; int count; } Anim;
 """ + "".join(f"extern const Anim {n};\n#define HAVE_{n.upper()} 1\n" for n in built) + """#ifdef __cplusplus
@@ -302,7 +306,7 @@ typedef struct { const AnimFrame *frames; int count; } Anim;
 """, encoding="utf-8")
 
 
-def make_anim(folder: pathlib.Path, name: str, reverse: bool):
+def make_anim(folder: pathlib.Path, name: str, reverse: bool, align="anchor"):
     import math
     files = sorted(folder.glob("*.png"), key=_frame_num, reverse=reverse)
     if not files:
@@ -316,24 +320,29 @@ def make_anim(folder: pathlib.Path, name: str, reverse: bool):
         return cache[c]
 
     rax, ray = _anchor(ref)
-    rw, rh = ref.size
     frames = []
     for f in files:
         im = Image.open(f).convert("RGBA")
-        ax, ay = _anchor(im)
         bb = im.getbbox()
+        # ox/oy — левый верхний угол кадра (в точках экрана) относительно левого верхнего угла обычного яйца
+        if isinstance(align, tuple) and align[0] == "canvas":
+            pad = align[1]
+            ox, oy = (bb[0] - pad) * SCALE, (bb[1] - pad) * SCALE
+            keep_colors = True                     # цвета уже из спрайта яйца — не трогаем
+        else:
+            ax, ay = _anchor(im)                   # точки опоры кадра и обычного яйца совпадают
+            ox = round((rax - ax + bb[0]) * SCALE)
+            oy = round((ray - ay + bb[1]) * SCALE)
+            keep_colors = False
         im = im.crop(bb)
-        # сдвиг (в точках экрана) картинки, выровненной по низу-центру, чтобы точки опоры совпали
         w, h = im.size
-        ax -= bb[0]; ay -= bb[1]
-        ox = round(((rax - rw / 2.0) - (ax - w / 2.0)) * SCALE)
-        oy = round(((ray - rh) - (ay - h)) * SCALE)
         data = bytearray()
         for r, g, b, a in im.getdata():
             if a < 128:
                 data += b"\x00\x00\x00"
             else:
-                r, g, b = snap((r, g, b))
+                if not keep_colors:
+                    r, g, b = snap((r, g, b))
                 c = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
                 data += bytes((c & 0xFF, c >> 8, 255))
         frames.append((f.name, w, h, ox, oy, data))
@@ -361,9 +370,10 @@ def main() -> int:
     OUT.mkdir(parents=True, exist_ok=True)
     for old in list(OUT.glob("spr_*.c")) + list(OUT.glob("ui_bars.*")) + list(OUT.glob("anim_*.*")):
         old.unlink()
-    anim_dirs = {(ART / d).resolve() for d, _, _ in ANIMS}
+    anim_dirs = {(ART / a[0]).resolve() for a in ANIMS}
     pngs = sorted(p for p in ART.rglob("*.png")
                   if "templates" not in p.parts            # шаблоны не конвертируем
+                  and "archive" not in p.parts             # архив не конвертируем
                   and p.parent.resolve() not in anim_dirs  # кадры анимаций — отдельным форматом (make_anim)
                   and not p.stem.startswith("ui_bars_"))   # полоски — отдельным форматом (make_bars)
     if not pngs:
@@ -385,7 +395,7 @@ def main() -> int:
     header += ["", "#ifdef __cplusplus", "}", "#endif", ""]
     (OUT / "sprites.h").write_text("\n".join(header), encoding="utf-8")
     make_bars()
-    built = [name for d, name, reverse in ANIMS if make_anim(ART / d, name, reverse)]
+    built = [name for d, name, reverse, align in ANIMS if make_anim(ART / d, name, reverse, align)]
     write_anim_header(built)
     print(f"Готово: {len(names)} спрайт(ов) в {OUT.relative_to(ROOT).as_posix()}")
     return 0

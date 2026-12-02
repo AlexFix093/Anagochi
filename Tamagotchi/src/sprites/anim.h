@@ -4,8 +4,8 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-// Кадр в исходном размере (RGB565 + альфа, 3 байта на пиксель). ox/oy — сдвиг в точках экрана
-// относительно положения обычного яйца (выровненного по низу-центру), чтобы точки опоры совпали.
+// Кадр в исходном размере (RGB565 + альфа, 3 байта на пиксель). ox/oy — левый верхний угол кадра
+// в точках экрана относительно левого верхнего угла обычного яйца.
 typedef struct { const uint8_t *data; int w, h, ox, oy; } AnimFrame;
 typedef struct { const AnimFrame *frames; int count; } Anim;
 extern const Anim anim_wobble;

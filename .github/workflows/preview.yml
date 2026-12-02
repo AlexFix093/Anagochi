@@ -2,10 +2,9 @@ name: Windows preview
 
 # Собирает AnagochiPreview.exe при каждом изменении кода/спрайтов
 # и кладёт его в релиз "preview" (страница Releases репозитория).
+# Автосборка при каждом изменении пока выключена — запуск вручную:
+# GitHub → вкладка Actions → "Windows preview" → Run workflow.
 on:
-  push:
-    branches: [main]
-    paths: ["Tamagotchi/**", "sim/**", "art/**", ".github/workflows/preview.yml"]
   workflow_dispatch:
 
 permissions:

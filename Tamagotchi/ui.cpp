@@ -258,7 +258,7 @@ static void shy_ready(lv_anim_t *) {
 // ---- покачивание кадрами (art/egg/wobble) ----
 // Кадры хранятся в исходном размере; при запуске один раз увеличиваются ×3 в PSRAM.
 // Во время игры анимации просто переключаются готовые картинки — процессору почти ничего не стоит.
-#define WOBBLE_FPS 12
+#define WOBBLE_FPS 15
 static lv_img_dsc_t *wobFrames = nullptr;
 static int  wobCount = 0, wobIdx = -1;
 static lv_timer_t *wobTimer = nullptr;
@@ -312,7 +312,9 @@ static void wobble_tick(lv_timer_t *) {
   if (++wobIdx >= wobCount) { wobble_stop(); return; }
   const AnimFrame &f = anim_wobble.frames[wobIdx];
   lv_img_set_src(eggImg, &wobFrames[wobIdx]);
-  lv_obj_align(eggImg, LV_ALIGN_BOTTOM_MID, f.ox, f.oy);   // точка опоры остаётся на месте
+  // Положение — от левого верхнего угла обычного яйца (тело яйца ровно его размера), без округлений
+  lv_obj_set_align(eggImg, LV_ALIGN_TOP_LEFT);
+  lv_obj_set_pos(eggImg, f.ox, f.oy);
 #endif
 }
 
