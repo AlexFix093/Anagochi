@@ -34,7 +34,6 @@ static bool swallowTouch = false;   // первое касание по тёмн
 static uint32_t bootEpoch  = 0;
 static volatile uint32_t perfFrames = 0;   // кадров, отправленных на экран (для замера плавности)
 static uint32_t perfFlushUs = 0;           // сколько мкс ушло на передачу на экран
-uint32_t g_perfBreathUs = 0;               // сколько мкс ушло на сборку кадров дыхания (ui.cpp)
 static int64_t  bootUs = 0;
 
 // CO5300 требует, чтобы области обновления начинались с чётной и кончались на нечётной координате
@@ -274,14 +273,13 @@ void hal_loop() {
   if (millis() - perfT0 >= 2000) {
 #if PERF_LOG
     if (screenOn)
-      Serial.printf("[perf] %.1f fps | busy %lu%%: screen %lu%%, breath %lu%% | slowest %lu ms | RAM %u KB, PSRAM %u KB\n",
+      Serial.printf("[perf] %.1f fps | busy %lu%% (screen %lu%%) | slowest %lu ms | RAM %u KB, PSRAM %u KB\n",
                     perfFrames * 1000.0f / (millis() - perfT0), (unsigned long)(perfBusy / 10 / (millis() - perfT0)),
                     (unsigned long)(perfFlushUs / 10 / (millis() - perfT0)),
-                    (unsigned long)(g_perfBreathUs / 10 / (millis() - perfT0)),
                     (unsigned long)(perfMax / 1000), (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
                     (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
 #endif
-    perfT0 = millis(); perfFrames = 0; perfBusy = 0; perfMax = 0; perfFlushUs = 0; g_perfBreathUs = 0;
+    perfT0 = millis(); perfFrames = 0; perfBusy = 0; perfMax = 0; perfFlushUs = 0;
   }
   if (screenOn && lv_disp_get_inactive_time(NULL) > SCREEN_TIMEOUT_MS) screen_off();
   if (!screenOn) {

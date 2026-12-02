@@ -149,7 +149,7 @@ static void anim_opa(void *o, int32_t v)         { lv_obj_set_style_opa((lv_obj_
 
 static void start_idle_bounce() {
   lv_anim_del(body, anim_translate_y);
-  if (curStage == STAGE_EGG) {           // яйцо не прыгает на месте — оно дышит (см. breath_cb)
+  if (curStage == STAGE_EGG) {           // яйцо не прыгает на месте — только покачивается
     lv_obj_set_style_translate_y(body, 0, 0);
     return;
   }
@@ -195,173 +195,36 @@ static void blink_cb(lv_timer_t *t) {
   }
 }
 
-// ---------------- Дыхание и покачивание яйца ----------------
-// Дыхание: кадры не хранятся. Есть один рабочий буфер; при каждом шаге дыхания исходный
-// спрайт заново "растягивается" в него: шире до BREATH_PX точек с каждой стороны и ниже до
-// BREATH_DROP. Дробные положения — полупрозрачным краем, поэтому 24 ступени глубины и плавно.
-// Каждая строка расширяется внутри своей ширины, поэтому обводка остаётся гладкой.
-// Покачивание — поворот картинки вокруг нижней точки, затухающие колебания.
-#define BREATH_PX     6         // насколько шире на вдохе, точек экрана с каждой стороны
-#define BREATH_DROP   3         // насколько ниже на вдохе, точек экрана
-#define BREATH_FRAMES 24        // кадров от выдоха до вдоха (дробные положения — полупрозрачным краем)
-#define SPR_BPP       3         // LV_IMG_CF_TRUE_COLOR_ALPHA при 16 битах: 2 байта цвета + альфа
-
-static lv_img_dsc_t breathImg;  // единственный рабочий кадр: перерисовывается при каждом шаге дыхания
-static uint8_t *breathBuf = nullptr;
-static float breathPhase = 0;   // 0..1 — положение в цикле вдох-выдох
-static int   breathShown = -1;
+// ---------------- Покачивание и щёчки яйца ----------------
+// Яйцо — неподвижный спрайт. Покачивание и стеснение — поворот картинки вокруг нижней точки.
+// Щёчки (egg_shy) — вторая картинка точно поверх яйца; её прозрачность = румянец.
 static bool wobbling = false;
 static int  wobbleAmp = 0;      // амплитуда в десятых долях градуса
+static lv_obj_t *shyImg = nullptr;
+static float blushNow = 0;
 
 static void *alloc_big(size_t n) {
 #ifdef ARDUINO
-  // Сначала быстрая встроенная память (если остаётся запас 64 КБ), иначе PSRAM
-  if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) > n + 64 * 1024) {
-    void *p = heap_caps_malloc(n, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    if (p) return p;
-  }
   return heap_caps_malloc(n, MALLOC_CAP_SPIRAM);
 #else
   return malloc(n);
 #endif
 }
 
-// ---- сборка кадров дыхания ----
-// Строка спрайта, расширенная на целое число точек e с каждой стороны: повторяем пиксели
-// на 1/4 и 3/4 ширины строки, поэтому обводка сдвигается наружу целиком и остаётся гладкой.
-static const uint8_t *bsrc;
-static int bW, bH, bOW, bQ, bMaxSpan;
-static int16_t bL[400], bR[400];
-
-static void breath_line(int sy, int e, uint8_t *o) {        // o: bOW пикселей
-  memset(o, 0, (size_t)bOW * SPR_BPP);
-  if (sy < 0 || bL[sy] < 0) return;
-  const int span = bR[sy] - bL[sy] + 1;
-  const int p1 = bL[sy] + span / 4, p2 = bL[sy] + span * 3 / 4;
-  const int off = BREATH_PX - e;
-  const uint8_t *row = bsrc + (size_t)sy * bW * SPR_BPP;
-  for (int i = 0; i < bW + 2 * e; i++) {
-    int sx;
-    if (i < p1) sx = i;
-    else if (i < p1 + e) sx = p1;
-    else if (i < p2 + e) sx = i - e;
-    else if (i < p2 + 2 * e) sx = p2;
-    else sx = i - 2 * e;
-    memcpy(o + (i + off) * SPR_BPP, row + sx * SPR_BPP, SPR_BPP);
-  }
-}
-
-// Смешать две строки: t=0 — первая, t=1 — вторая. Прозрачный пиксель берёт цвет соседа,
-// чтобы края не темнели.
-static void blend_lines(const uint8_t *a, const uint8_t *b, float t, uint8_t *o) {
-  for (int i = 0; i < bOW; i++, a += 3, b += 3, o += 3) {
-    uint8_t aa = a[2], ba = b[2];
-    if (aa == 0 && ba == 0) { o[0] = o[1] = o[2] = 0; continue; }
-    uint16_t ca = a[0] | (a[1] << 8), cb = b[0] | (b[1] << 8);
-    if (aa == 0) ca = cb;
-    if (ba == 0) cb = ca;
-    int r = (int)(((ca >> 11) & 31) * (1 - t) + ((cb >> 11) & 31) * t + 0.5f);
-    int g = (int)(((ca >> 5) & 63) * (1 - t) + ((cb >> 5) & 63) * t + 0.5f);
-    int bl = (int)((ca & 31) * (1 - t) + (cb & 31) * t + 0.5f);
-    uint16_t c = (r << 11) | (g << 5) | bl;
-    o[0] = c & 0xFF; o[1] = c >> 8;
-    o[2] = (uint8_t)(aa * (1 - t) + ba * t + 0.5f);
-  }
-}
-
-// Строка oy кадра с дробным расширением E (для самой широкой строки) и опусканием d (целое)
-static void breath_row_at(int oy, int d, float E, uint8_t *o, uint8_t *t0, uint8_t *t1) {
-  int sy = (oy < d) ? -1 : (oy < bQ + d ? oy - d : oy);
-  if (sy < 0 || bL[sy] < 0) { memset(o, 0, (size_t)bOW * SPR_BPP); return; }
-  const float er = E * (bR[sy] - bL[sy] + 1) / bMaxSpan;   // узкие строки расширяются меньше
-  const int e0 = (int)er;
-  const float t = er - e0;
-  breath_line(sy, e0, t0);
-  if (t < 0.01f || e0 >= BREATH_PX) { memcpy(o, t0, (size_t)bOW * SPR_BPP); return; }
-  breath_line(sy, e0 + 1, t1);
-  blend_lines(t0, t1, t, o);
-}
-
-static bool breath_init(const lv_img_dsc_t *src) {
-  bsrc = src->data; bW = src->header.w; bH = src->header.h; bOW = bW + 2 * BREATH_PX;
-  if (bH > 400 || bOW > 400) return false;
-  bMaxSpan = 1;
-  for (int y = 0; y < bH; y++) {
-    bL[y] = -1; bR[y] = -1;
-    for (int x = 0; x < bW; x++)
-      if (bsrc[(y * bW + x) * SPR_BPP + 2] >= 128) { if (bL[y] < 0) bL[y] = x; bR[y] = x; }
-    if (bL[y] >= 0) bMaxSpan = max(bMaxSpan, bR[y] - bL[y] + 1);
-  }
-  bQ = bH * 78 / 100;                         // строки убираем в белой части под лапкой
-  const size_t size = (size_t)bOW * bH * SPR_BPP;
-  breathBuf = (uint8_t *)alloc_big(size);
-  if (!breathBuf) return false;
-  breathImg = *src;
-  breathImg.header.w = bOW;
-  breathImg.data = breathBuf;
-  breathImg.data_size = size;
-  return true;
-}
-
-// Перерисовать рабочий кадр для глубины вдоха k (0 = выдох, BREATH_FRAMES-1 = полный вдох)
-static void breath_render(int k) {
-  static uint8_t ra[400 * SPR_BPP], rb[400 * SPR_BPP], t0[400 * SPR_BPP], t1[400 * SPR_BPP];
-  const float f = (float)k / (BREATH_FRAMES - 1);
-  const float E = f * BREATH_PX;
-  const float D = f * BREATH_DROP;
-  const int d0 = (int)D;
-  const float td = D - d0;
-  for (int oy = 0; oy < bH; oy++) {
-    uint8_t *o = breathBuf + (size_t)oy * bOW * SPR_BPP;
-    breath_row_at(oy, d0, E, ra, t0, t1);
-    if (td < 0.01f) { memcpy(o, ra, (size_t)bOW * SPR_BPP); continue; }
-    breath_row_at(oy, d0 + 1, E, rb, t0, t1);
-    blend_lines(ra, rb, td, o);
-  }
-}
-
-// ---- щёчки: плавный переход egg_idle -> egg_shy ----
-// Дыхание читает спрайт из mixBuf. Спрайты отличаются только щёчками (несколько сотен точек),
-// поэтому при смене "румянца" пересчитываем только их.
-static uint8_t  *mixBuf = nullptr;
-static uint32_t *mixIdx = nullptr;      // номера отличающихся пикселей
-static int       mixCount = 0;
-static float     blushNow = 0;
-static float     squish = 0;            // 0..1 — "ёжится": добавка к глубине дыхания
-static bool      breathDirty = false;   // кадр надо перерисовать, даже если глубина та же
-
-static void blush_init() {
-  const lv_img_dsc_t *a = &spr_egg_idle_0, *b = &spr_egg_shy;
-  if (a->header.w != b->header.w || a->header.h != b->header.h) return;   // спрайты разного размера
-  const int n = a->header.w * a->header.h;
-  int cnt = 0;
-  for (int i = 0; i < n; i++) if (memcmp(a->data + i * SPR_BPP, b->data + i * SPR_BPP, SPR_BPP)) cnt++;
-  mixBuf = (uint8_t *)alloc_big((size_t)n * SPR_BPP);
-  mixIdx = (uint32_t *)alloc_big((size_t)cnt * sizeof(uint32_t) + 4);
-  if (!mixBuf || !mixIdx) { mixBuf = nullptr; return; }
-  memcpy(mixBuf, a->data, (size_t)n * SPR_BPP);
-  for (int i = 0; i < n; i++) if (memcmp(a->data + i * SPR_BPP, b->data + i * SPR_BPP, SPR_BPP)) mixIdx[mixCount++] = i;
-  bsrc = mixBuf;                         // дыхание теперь читает из смеси
+static void set_egg_angle(int16_t a) {
+  lv_img_set_angle(eggImg, a);
+  if (shyImg) lv_img_set_angle(shyImg, a);
 }
 
 static void set_blush(float t) {
-  if (!mixBuf || fabsf(t - blushNow) < 0.02f) return;
+  if (!shyImg || fabsf(t - blushNow) < 0.02f) return;
   blushNow = t;
-  const uint8_t *a = spr_egg_idle_0.data, *b = spr_egg_shy.data;
-  for (int j = 0; j < mixCount; j++) {
-    const uint32_t i = mixIdx[j] * SPR_BPP;
-    uint16_t ca = a[i] | (a[i + 1] << 8), cb = b[i] | (b[i + 1] << 8);
-    int r  = (int)(((ca >> 11) & 31) * (1 - t) + ((cb >> 11) & 31) * t + 0.5f);
-    int g  = (int)(((ca >> 5) & 63) * (1 - t) + ((cb >> 5) & 63) * t + 0.5f);
-    int bl = (int)((ca & 31) * (1 - t) + (cb & 31) * t + 0.5f);
-    uint16_t c = (r << 11) | (g << 5) | bl;
-    mixBuf[i] = c & 0xFF; mixBuf[i + 1] = c >> 8;
-    mixBuf[i + 2] = (uint8_t)(a[i + 2] * (1 - t) + b[i + 2] * t + 0.5f);
-  }
-  breathDirty = true;
+  if (t <= 0.02f) { lv_obj_add_flag(shyImg, LV_OBJ_FLAG_HIDDEN); return; }
+  lv_obj_set_style_img_opa(shyImg, (lv_opa_t)(t * 255), 0);
+  lv_obj_clear_flag(shyImg, LV_OBJ_FLAG_HIDDEN);
 }
 
-// ---- стеснение от касания (~2.2 с): ёжится, отклоняется от пальца, дрожит, краснеет ----
+// ---- стеснение от касания (~2.2 с): отклоняется от пальца, дрожит, краснеет ----
 static int shyDir = 1;                  // +1 — наклон вправо (палец слева), -1 — влево
 static bool shyPlaying = false;         // пока играет — новые касания яйца игнорируются
 
@@ -374,20 +237,17 @@ static float ramp(float t, float a, float b) {          // 0 до a, плавн�
 
 static void shy_exec(void *, int32_t ms) {
   const float t = (float)ms;
-  // ёжится: быстро "присел" и отпустил
-  squish = (t < 120) ? t / 120.0f : 1.0f - ramp(t, 120, 450);
   // наклон от пальца: 8°, держит, плавно возвращается; во время удержания мелко дрожит
   float lean = ramp(t, 0, 260) * (1.0f - ramp(t, 1500, 2050));
   float tremble = (t > 260 && t < 1400) ? 12.0f * sinf(t * 2 * 3.14159f / 70.0f) : 0;
-  lv_img_set_angle(eggImg, (int16_t)(shyDir * (80.0f * lean) + tremble));
+  set_egg_angle((int16_t)(shyDir * (80.0f * lean) + tremble));
   // щёчки: проявляются за 0.3 с, держатся, гаснут к концу
   set_blush(ramp(t, 0, 300) * (1.0f - ramp(t, 1500, 2150)));
 }
 
 static void shy_ready(lv_anim_t *) {
   shyPlaying = false;
-  lv_img_set_angle(eggImg, 0);
-  squish = 0;
+  set_egg_angle(0);
   set_blush(0);
   wobbling = false;
 }
@@ -410,49 +270,14 @@ static void egg_shy(int touchX) {
   lv_anim_start(&an);
 }
 
-// Смена кадра яйца. lv_img_set_src сбрасывает точку поворота в центр,
-// поэтому каждый раз возвращаем её вниз — так покачивание и дыхание идут одновременно.
-static void set_egg_frame(const lv_img_dsc_t *f) {
-  lv_img_set_src(eggImg, f);
-  lv_img_set_pivot(eggImg, f->header.w / 2, f->header.h - 1);
-}
-
-#define BREATH_TICK_MS 30
-static void breath_cb(lv_timer_t *) {
-  if (curStage != STAGE_EGG) return;      // дышит всегда, в том числе во время покачивания
-  // Период вдох+выдох: 3 с, во сне 4.6 с
-  const float period = pet->state().sleeping ? 4600.0f : 3000.0f;
-  breathPhase += BREATH_TICK_MS / period;
-  if (breathPhase >= 1.0f) breathPhase -= 1.0f;
-  float depth = (1.0f - cosf(breathPhase * 2 * 3.14159f)) * 0.5f;   // 0..1..0
-  depth = depth + squish * (1.0f - depth);                         // "ёжится" поверх дыхания
-  if (!breathBuf) return;                 // не хватило памяти — яйцо просто не дышит
-  int idx = (int)(depth * (BREATH_FRAMES - 1) + 0.5f);
-  if (idx != breathShown || breathDirty) {   // перерисовываем, когда глубина или румянец сменились
-    breathShown = idx;
-    breathDirty = false;
-#ifdef ARDUINO
-    extern uint32_t g_perfBreathUs;
-    uint32_t tb = micros();
-    breath_render(idx);
-    g_perfBreathUs += micros() - tb;
-#else
-    breath_render(idx);
-#endif
-    lv_img_cache_invalidate_src(&breathImg);
-    if (lv_img_get_src(eggImg) != &breathImg) set_egg_frame(&breathImg);
-    else lv_obj_invalidate(eggImg);
-  }
-}
-
 static void wobble_exec(void *, int32_t v) {          // v: 0..1000 — прогресс
   float t = v / 1000.0f;
   float a = wobbleAmp * sinf(t * 2.5f * 2 * 3.14159f) * (1.0f - t);
-  lv_img_set_angle(eggImg, (int16_t)a);
+  set_egg_angle((int16_t)a);
 }
 
 static void wobble_ready(lv_anim_t *) {
-  lv_img_set_angle(eggImg, 0);
+  set_egg_angle(0);
   wobbling = false;
 }
 
@@ -485,7 +310,7 @@ static void apply_stage(PetStage st) {
 
   if (egg) {
     // Яйцо — нарисованный спрайт: тело становится прозрачной "рамкой" под картинку
-    lv_obj_set_size(body, spr_egg_idle_0.header.w + 2 * BREATH_PX, spr_egg_idle_0.header.h);   // с запасом под "вдох"
+    lv_obj_set_size(body, spr_egg_idle_0.header.w, spr_egg_idle_0.header.h);
     lv_anim_del(body, anim_translate_y);
     lv_obj_set_style_translate_y(body, 0, 0);
     lv_obj_set_style_bg_opa(body, LV_OPA_TRANSP, 0);
@@ -711,15 +536,15 @@ void ui_init(Pet *p) {
   lv_obj_add_flag(eggImg, LV_OBJ_FLAG_HIDDEN);
   lv_img_set_antialias(eggImg, false);                 // при повороте пиксели остаются чёткими
   lv_obj_add_flag(body, LV_OBJ_FLAG_OVERFLOW_VISIBLE); // качаясь, яйцо выходит за рамку тела
-  if (breath_init(&spr_egg_idle_0)) {
-    blush_init();
-    breath_render(0);
-    set_egg_frame(&breathImg);
-  }
-#ifdef ARDUINO
-  Serial.printf("[ui] breath: %s\n", breathBuf ? "on the fly, 1 buffer" : "off (no memory)");
-#endif
-  lv_timer_create(breath_cb, BREATH_TICK_MS, NULL);
+  lv_img_set_pivot(eggImg, spr_egg_idle_0.header.w / 2, spr_egg_idle_0.header.h - 1);   // качается от низа
+  // Щёчки — вторая картинка точно поверх яйца, видна только при стеснении
+  shyImg = lv_img_create(body);
+  lv_img_set_src(shyImg, &spr_egg_shy);
+  lv_obj_align(shyImg, LV_ALIGN_BOTTOM_MID, 0, 0);
+  lv_img_set_antialias(shyImg, false);
+  lv_img_set_pivot(shyImg, spr_egg_shy.header.w / 2, spr_egg_shy.header.h - 1);
+  lv_obj_add_flag(shyImg, LV_OBJ_FLAG_HIDDEN);
+  lv_obj_clear_flag(shyImg, LV_OBJ_FLAG_CLICKABLE);
   lv_timer_create(wobble_timer_cb, 15000, NULL);
 
   eyeL   = make_circle(body, 18, 26, C_EYE);
