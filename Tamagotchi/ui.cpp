@@ -28,9 +28,9 @@ static lv_obj_t *arcSatiety, *arcFun, *arcHygiene;   // запасной вар�
 
 // ---------------- Пиксельные полоски (art/ui/ui_bars_*.png) ----------------
 // Картинки хранятся в исходном размере; здесь собираем кадр ×3: пустые полоски + горящие ячейки.
-// Каждая ячейка = 20%. Боковые полоски гаснут сверху вниз (с концов у часов), средняя — справа налево.
+// Каждая ячейка = 20%. Все полоски гаснут справа налево (по часовой — с дальнего конца).
 #define BARS_SCALE 3
-static const bool BAR_REVERSE[3] = { false, false, true };
+static const bool BAR_REVERSE[3] = { false, false, false };
 static lv_obj_t    *barsObj = nullptr;
 static lv_img_dsc_t barsImg;
 static uint8_t     *barsBuf = nullptr;

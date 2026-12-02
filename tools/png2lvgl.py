@@ -135,53 +135,47 @@ def make_bars():
         a = math.degrees(math.atan2(y + 0.5 - CENTER, x + 0.5 - CENTER))
         return a + 360 if a < 0 else a
 
-    diff = {}
+    # 1) пиксели заливки: где "полный" отличается от "пустого"
+    diff = set()
     for y in range(y0, y1):
         for x in range(x0, x1):
             pe_, pf_ = E[x, y], F[x, y]
             if (pe_[3] >= 128) != (pf_[3] >= 128) or (pf_[3] >= 128 and pe_[:3] != pf_[:3]):
-                a = angle(x, y)
-                bar = next((i for i, (s, t) in enumerate(BARS) if s - 6 <= a <= t + 6), None)
-                if bar is not None:
-                    diff[(x, y)] = bar
+                diff.add((x, y))
 
+    # 2) островки (4-связность) — каждый островок это ячейка целиком, без деления по углу
+    pts = set(diff)
+    comps = []
+    while pts:
+        stack = [pts.pop()]
+        comp = []
+        while stack:
+            p = stack.pop()
+            comp.append(p)
+            for q in ((p[0] + 1, p[1]), (p[0] - 1, p[1]), (p[0], p[1] + 1), (p[0], p[1] - 1)):
+                if q in pts:
+                    pts.remove(q)
+                    stack.append(q)
+        comps.append(comp)
+    mean_angle = lambda c: sum(angle(*p) for p in c) / len(c)
+    need = len(BARS) * BAR_CELLS
+    comps.sort(key=lambda c: -len(c))
+    cells, crumbs = comps[:need], comps[need:]
+    if len(cells) < need:
+        raise SystemExit(f"Найдено {len(cells)} ячеек, а нужно {need}: проверь, что ячейки разделены контуром")
+    # 3) ячейки по углу (по часовой): первые 5 — сытость, следующие 5 — радость, последние 5 — чистота
+    cells.sort(key=mean_angle)
+    centers = [mean_angle(c) for c in cells]
+    for c in crumbs:                                   # мелкие кусочки — к ближайшей ячейке по углу
+        m = mean_angle(c)
+        cells[min(range(need), key=lambda i: abs(centers[i] - m))].extend(c)
     labels = {}
+    for i, c in enumerate(cells):
+        for p in c:
+            labels[p] = i                              # i = полоска*5 + ячейка
     for bar in range(len(BARS)):
-        pts = {p for p, b in diff.items() if b == bar}
-        comps = []
-        while pts:                                     # связные островки (4-связность)
-            stack = [pts.pop()]
-            comp = []
-            while stack:
-                p = stack.pop()
-                comp.append(p)
-                for q in ((p[0] + 1, p[1]), (p[0] - 1, p[1]), (p[0], p[1] + 1), (p[0], p[1] - 1)):
-                    if q in pts:
-                        pts.remove(q)
-                        stack.append(q)
-            comps.append(comp)
-        comps.sort(key=lambda c: -len(c))
-        if len(comps) >= BAR_CELLS:
-            big, small = comps[:BAR_CELLS], comps[BAR_CELLS:]
-            big.sort(key=lambda c: sum(angle(*p) for p in c) / len(c))
-            centers = [sum(angle(*p) for p in c) / len(c) for c in big]
-            for c in small:                            # мелкие кусочки — к ближайшей ячейке по углу
-                m = sum(angle(*p) for p in c) / len(c)
-                big[min(range(BAR_CELLS), key=lambda i: abs(centers[i] - m))].extend(c)
-            for i, c in enumerate(big):
-                for p in c:
-                    labels[p] = bar * BAR_CELLS + i
-            print(f"  полоска {bar + 1}: найдено {BAR_CELLS} ячеек")
-        else:                                          # не нашли островки — делим дугу поровну
-            allp = [p for c in comps for p in c]
-            if not allp:
-                continue
-            a0 = min(angle(*p) for p in allp)
-            a1 = max(angle(*p) for p in allp)
-            for p in allp:
-                i = min(BAR_CELLS - 1, int((angle(*p) - a0) / (a1 - a0 + 1e-6) * BAR_CELLS))
-                labels[p] = bar * BAR_CELLS + i
-            print(f"  полоска {bar + 1}: островков {len(comps)} — делю дугу на {BAR_CELLS} равных частей")
+        part = cells[bar * BAR_CELLS:(bar + 1) * BAR_CELLS]
+        print(f"  полоска {bar + 1}: ячейки на углах " + ", ".join(f"{mean_angle(c):.0f}°" for c in part))
 
     def px565(p):
         if p[3] < 128:
