@@ -2,8 +2,8 @@
 """
 Уменьшить число цветов в пиксель-арте.
 
-    python reduce_colors.py картинка.png 16            -> картинка_16c.png рядом с исходной
-    python reduce_colors.py a.png b.png 12             -> несколько файлов сразу
+    python reduce_colors.py картинка.png 16            -> reduced_colors/картинка.png (папка рядом с исходной)
+    python reduce_colors.py a.png b.png 12             -> несколько файлов сразу, все в reduced_colors/
     python reduce_colors.py картинка.png 16 --replace  -> заменить исходный (копия .bak.png)
 
 Что делает:
@@ -93,10 +93,13 @@ def reduce(path: pathlib.Path, n: int, replace: bool) -> None:
         shutil.copyfile(path, backup)
         dest = path
     else:
-        dest = path.with_name(f"{path.stem}_{len(used)}c.png")
+        # Результат — в папку reduced_colors рядом с исходником, с тем же именем файла
+        outdir = path.parent / "reduced_colors"
+        outdir.mkdir(exist_ok=True)
+        dest = outdir / path.name
     out.save(dest)
 
-    print(f"{path.name}: {before} цветов -> {len(used)}  =>  {dest.name}")
+    print(f"{path.name}: {before} цветов -> {len(used)}  =>  {dest.parent.name}/{dest.name}")
     print("  палитра: " + " ".join("#%02X%02X%02X" % c for c in used))
     if replace:
         print(f"  исходник сохранён как {backup.name}")
