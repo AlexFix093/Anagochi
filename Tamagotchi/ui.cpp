@@ -749,8 +749,16 @@ void ui_init(Pet *p) {
 #else
   make_button( -83, 143, "EAT",  C_SATIETY, A_FEED);
 #endif
+#if defined(HAVE_SPR_UI_BUTTON_PLAY)
+  make_image_button(  0, 165, &spr_ui_button_play, A_PLAY);
+#else
   make_button(   0, 165, "PLAY", C_FUN,     A_PLAY);
+#endif
+#if defined(HAVE_SPR_UI_BUTTON_WASH)
+  make_image_button( 83, 143, &spr_ui_button_wash, A_CLEAN);
+#else
   make_button(  83, 143, "WASH", C_HYGIENE, A_CLEAN);
+#endif
 
   // Экран ожидания: только часы и дата, тусклые, на чёрном (AMOLED почти не тратит энергию)
   aodScr = lv_obj_create(NULL);
