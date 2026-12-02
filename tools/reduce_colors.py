@@ -5,6 +5,7 @@
     python reduce_colors.py картинка.png 16            -> reduced_colors/картинка.png (папка рядом с исходной)
     python reduce_colors.py a.png b.png 12             -> несколько файлов сразу, все в reduced_colors/
     python reduce_colors.py картинка.png 16 --replace  -> заменить исходный (копия .bak.png)
+    python reduce_colors.py *.png 16 --shared          -> одна общая палитра на все файлы (для кадров анимации)
 
 Что делает:
 - считает цвета только по непрозрачным пикселям (прозрачный фон не "съедает" палитру);
@@ -63,20 +64,29 @@ def pick_palette(hist: dict, n: int) -> list:
     return centers
 
 
-def reduce(path: pathlib.Path, n: int, replace: bool) -> None:
+def histogram(path: pathlib.Path, hist: dict = None) -> dict:
+    """Сколько пикселей каждого цвета (только видимые пиксели)."""
+    hist = {} if hist is None else hist
+    raw = Image.open(path).convert("RGBA").tobytes()
+    for i in range(0, len(raw), 4):
+        if raw[i + 3] >= 128:
+            c = (raw[i], raw[i + 1], raw[i + 2])
+            hist[c] = hist.get(c, 0) + 1
+    return hist
+
+
+def reduce(path: pathlib.Path, n: int, replace: bool, palette: list = None) -> None:
     im = Image.open(path).convert("RGBA")
     W, H = im.size
     raw = im.tobytes()
     px = [tuple(raw[i:i + 4]) for i in range(0, len(raw), 4)]
-    hist = {}
-    for r, g, b, a in px:
-        if a >= 128:
-            hist[(r, g, b)] = hist.get((r, g, b), 0) + 1
+    hist = histogram(path)
     if not hist:
         print(f"{path.name}: картинка полностью прозрачная — пропускаю")
         return
     before = len(hist)
-    palette = pick_palette(hist, n)
+    if palette is None:
+        palette = pick_palette(hist, n)
     nearest = {c: min(palette, key=lambda p: _dist2(c, p)) for c in hist}
 
     out_px = bytearray()
@@ -109,6 +119,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Уменьшить число цветов в PNG (пиксель-арт)")
     ap.add_argument("files", nargs="+", help="PNG-файлы и последним — число цветов")
     ap.add_argument("--replace", action="store_true", help="перезаписать исходные файлы (с копией .bak.png)")
+    ap.add_argument("--shared", action="store_true", help="одна общая палитра на все файлы (кадры анимации)")
     args = ap.parse_args()
 
     *files, count = args.files
@@ -120,12 +131,20 @@ def main() -> int:
     if not files or n < 1:
         print("Нужно: хотя бы один PNG и число цветов >= 1")
         return 1
-    for f in files:
-        p = pathlib.Path(f)
+    paths = [pathlib.Path(f) for f in files]
+    for p in paths:
         if not p.exists():
-            print(f"Нет файла: {f}")
-            continue
-        reduce(p, n, args.replace)
+            print(f"Нет файла: {p}")
+    paths = [p for p in paths if p.exists()]
+    shared = None
+    if args.shared and len(paths) > 1:
+        total = {}
+        for p in paths:
+            histogram(p, total)
+        shared = pick_palette(total, n)
+        print(f"Общая палитра на {len(paths)} файлов: {len(shared)} цветов")
+    for p in paths:
+        reduce(p, n, args.replace, shared)
     return 0
 
 
