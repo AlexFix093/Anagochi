@@ -33,6 +33,8 @@ static bool swallowTouch = false;   // первое касание по тёмн
 
 static uint32_t bootEpoch  = 0;
 static volatile uint32_t perfFrames = 0;   // кадров, отправленных на экран (для замера плавности)
+static uint32_t perfFlushUs = 0;           // сколько мкс ушло на передачу на экран
+uint32_t g_perfBreathUs = 0;               // сколько мкс ушло на сборку кадров дыхания (ui.cpp)
 static int64_t  bootUs = 0;
 
 // CO5300 требует, чтобы области обновления начинались с чётной и кончались на нечётной координате
@@ -44,14 +46,15 @@ static void rounder_cb(lv_disp_drv_t *, lv_area_t *a) {
 }
 
 static void flush_cb(lv_disp_drv_t *disp, const lv_area_t *a, lv_color_t *px) {
+  uint32_t tf = micros();
   uint32_t w = a->x2 - a->x1 + 1, h = a->y2 - a->y1 + 1;
 #if (LV_COLOR_16_SWAP != 0)
   gfx->draw16bitBeRGBBitmap(a->x1, a->y1, (uint16_t *)&px->full, w, h);
 #else
   gfx->draw16bitRGBBitmap(a->x1, a->y1, (uint16_t *)&px->full, w, h);
 #endif
+  perfFlushUs += micros() - tf;
   lv_disp_flush_ready(disp);
-  if (lv_disp_flush_is_last(disp)) perfFrames++;
 }
 
 static void touch_read_cb(lv_indev_drv_t *, lv_indev_data_t *data) {
@@ -176,6 +179,7 @@ void hal_init() {
   dd.flush_cb = flush_cb;
   dd.rounder_cb = rounder_cb;
   dd.draw_buf = &drawBuf;
+  dd.monitor_cb = [](lv_disp_drv_t *, uint32_t, uint32_t) { perfFrames++; };   // вызывается после каждой перерисовки
   lv_disp_drv_register(&dd);
 
   static lv_indev_drv_t id;
@@ -270,12 +274,14 @@ void hal_loop() {
   if (millis() - perfT0 >= 2000) {
 #if PERF_LOG
     if (screenOn)
-      Serial.printf("[perf] %.1f fps, draw %lu%% of time, slowest %lu ms, free RAM %u KB, PSRAM %u KB\n",
+      Serial.printf("[perf] %.1f fps | busy %lu%%: screen %lu%%, breath %lu%% | slowest %lu ms | RAM %u KB, PSRAM %u KB\n",
                     perfFrames * 1000.0f / (millis() - perfT0), (unsigned long)(perfBusy / 10 / (millis() - perfT0)),
+                    (unsigned long)(perfFlushUs / 10 / (millis() - perfT0)),
+                    (unsigned long)(g_perfBreathUs / 10 / (millis() - perfT0)),
                     (unsigned long)(perfMax / 1000), (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
                     (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
 #endif
-    perfT0 = millis(); perfFrames = 0; perfBusy = 0; perfMax = 0;
+    perfT0 = millis(); perfFrames = 0; perfBusy = 0; perfMax = 0; perfFlushUs = 0; g_perfBreathUs = 0;
   }
   if (screenOn && lv_disp_get_inactive_time(NULL) > SCREEN_TIMEOUT_MS) screen_off();
   if (!screenOn) {

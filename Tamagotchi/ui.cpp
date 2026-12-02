@@ -431,7 +431,14 @@ static void breath_cb(lv_timer_t *) {
   if (idx != breathShown || breathDirty) {   // перерисовываем, когда глубина или румянец сменились
     breathShown = idx;
     breathDirty = false;
+#ifdef ARDUINO
+    extern uint32_t g_perfBreathUs;
+    uint32_t tb = micros();
     breath_render(idx);
+    g_perfBreathUs += micros() - tb;
+#else
+    breath_render(idx);
+#endif
     lv_img_cache_invalidate_src(&breathImg);
     if (lv_img_get_src(eggImg) != &breathImg) set_egg_frame(&breathImg);
     else lv_obj_invalidate(eggImg);
