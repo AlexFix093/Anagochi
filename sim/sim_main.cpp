@@ -41,6 +41,7 @@ uint32_t hal_now() {
 }
 int  hal_battery_percent() { return 87; }
 bool hal_is_charging() { return false; }
+bool hal_usb_power() { return false; }
 static void (*idleCb)(bool) = nullptr;
 static bool idle = false;
 static DWORD lastInput = 0;

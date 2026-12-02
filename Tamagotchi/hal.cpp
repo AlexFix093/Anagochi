@@ -298,3 +298,4 @@ int hal_battery_percent() {
 }
 
 bool hal_is_charging() { return pmuOk && pmu.isCharging(); }
+bool hal_usb_power() { return pmuOk && pmu.isVbusIn(); }

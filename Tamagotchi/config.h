@@ -18,6 +18,7 @@ static const char *const LOVE_NOTES[] = {
 };
 
 // --- Отладка ---
+#define SHOW_BATTERY          1        // временно: заряд батареи над яйцом
 #define PERF_LOG              1        // 1 = раз в 2 с печатать в Serial частоту кадров и загрузку
 
 // --- Вибрация (DRV2605L на IO17/IO18) ---

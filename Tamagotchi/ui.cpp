@@ -93,7 +93,7 @@ static void bars_update(float a, float b, float c) {
   memcpy(barsLit, lit, sizeof(lit));
   bars_render();
 }
-static lv_obj_t *lblBubble, *lblZzz;
+static lv_obj_t *lblBubble, *lblZzz, *lblBattery;
 static lv_obj_t *mainScr, *aodScr, *aodBox, *aodTime, *aodDate, *aodHint;   // экран "часы" в режиме ожидания
 static bool aodOn = false;
 static lv_obj_t *body, *eyeL, *eyeR, *mouth, *cheekL, *cheekR;
@@ -568,6 +568,14 @@ void ui_init(Pet *p) {
   lv_obj_set_style_arc_rounded(mouth, true, LV_PART_MAIN);
   lv_obj_set_style_arc_opa(mouth, LV_OPA_TRANSP, LV_PART_INDICATOR);
 
+#if SHOW_BATTERY
+  // Временно: заряд батареи над яйцом
+  lblBattery = lv_label_create(scr);
+  lv_obj_set_style_text_font(lblBattery, &lv_font_montserrat_16, 0);
+  lv_obj_set_style_text_color(lblBattery, lv_color_hex(0xD0D0DA), 0);
+  lv_obj_align(lblBattery, LV_ALIGN_TOP_MID, 0, 68);
+#endif
+
   lblZzz = lv_label_create(scr);
   lv_label_set_text(lblZzz, "z Z z");
   lv_obj_set_style_text_font(lblZzz, &lv_font_montserrat_24, 0);
@@ -679,7 +687,26 @@ void ui_set_aod(bool on) {
   }
 }
 
+static void battery_update() {
+#if SHOW_BATTERY
+  const int pct = hal_battery_percent();
+  const bool usb = hal_usb_power(), charging = hal_is_charging();
+  const char *icon = pct < 0   ? LV_SYMBOL_BATTERY_EMPTY
+                   : pct >= 85 ? LV_SYMBOL_BATTERY_FULL
+                   : pct >= 60 ? LV_SYMBOL_BATTERY_3
+                   : pct >= 35 ? LV_SYMBOL_BATTERY_2
+                   : pct >= 10 ? LV_SYMBOL_BATTERY_1 : LV_SYMBOL_BATTERY_EMPTY;
+  const char *state = charging ? " " LV_SYMBOL_CHARGE " charging" : (usb ? " " LV_SYMBOL_USB " full" : "");
+  if (pct < 0) lv_label_set_text_fmt(lblBattery, "%s no battery%s", icon, usb ? " " LV_SYMBOL_USB : "");
+  else         lv_label_set_text_fmt(lblBattery, "%s %d%%%s", icon, pct, state);
+  lv_obj_set_style_text_color(lblBattery, charging ? lv_color_hex(0x9BE564)
+                                         : pct >= 0 && pct < 15 ? lv_color_hex(0xFF6B6B)
+                                         : lv_color_hex(0xD0D0DA), 0);
+#endif
+}
+
 void ui_update(uint32_t now) {
+  battery_update();
   const PetState &s = pet->state();
   if (barsObj) {
     bars_update(s.satiety, s.fun, s.hygiene);

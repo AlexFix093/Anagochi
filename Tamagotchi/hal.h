@@ -8,6 +8,7 @@ void     hal_loop();                 // вызывать в loop(): LVGL + ав�
 uint32_t hal_now();                  // текущее время, секунды (unix-подобные, из RTC)
 int      hal_battery_percent();      // -1, если батарея не подключена
 bool     hal_is_charging();
+bool     hal_usb_power();        // подключено питание по USB (заряжается или уже заряжена)
 void     hal_screen_wake();
 void     hal_set_idle_cb(void (*cb)(bool idle));   // вызывается при переходе в режим ожидания и обратно
 bool     hal_screen_is_on();
