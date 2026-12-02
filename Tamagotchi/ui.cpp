@@ -621,7 +621,7 @@ static lv_obj_t *make_image_button(int x, int y, const lv_img_dsc_t *img, Action
 }
 
 // Кнопка: кружок с надписью, или с иконкой вместо надписи (если нарисована, см. art/ui/ui_btn_*.png)
-static lv_obj_t *make_button(int x, int y, const char *text, lv_color_t c, Action act,
+[[maybe_unused]] static lv_obj_t *make_button(int x, int y, const char *text, lv_color_t c, Action act,
                              const lv_img_dsc_t *icon = nullptr) {
   lv_obj_t *b = lv_btn_create(lv_scr_act());
   lv_obj_set_size(b, 72, 72);
