@@ -589,7 +589,23 @@ static void pet_tap_cb(lv_event_t *) {
   }
 }
 
-// Кнопка целиком картинкой (art/ui/ui_button_*.png): нажатие — чуть уменьшается и темнеет
+// Кнопка целиком картинкой (art/ui/ui_button_*.png): при касании плавно сжимается, при отпускании возвращается
+static void anim_img_zoom(void *o, int32_t v) { lv_img_set_zoom((lv_obj_t *)o, (uint16_t)v); }
+
+static void img_button_press_cb(lv_event_t *e) {
+  lv_obj_t *b = lv_event_get_target(e);
+  const bool down = lv_event_get_code(e) == LV_EVENT_PRESSED;
+  lv_anim_del(b, anim_img_zoom);
+  lv_anim_t a;
+  lv_anim_init(&a);
+  lv_anim_set_var(&a, b);
+  lv_anim_set_exec_cb(&a, anim_img_zoom);
+  lv_anim_set_values(&a, lv_img_get_zoom(b), down ? 225 : 256);   // 256 = 100%, 225 ≈ 88%
+  lv_anim_set_time(&a, down ? 80 : 120);
+  lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+  lv_anim_start(&a);
+}
+
 static lv_obj_t *make_image_button(int x, int y, const lv_img_dsc_t *img, Action act) {
   lv_obj_t *b = lv_img_create(lv_scr_act());
   lv_img_set_src(b, img);
@@ -597,9 +613,9 @@ static lv_obj_t *make_image_button(int x, int y, const lv_img_dsc_t *img, Action
   lv_obj_align(b, LV_ALIGN_CENTER, x, y);
   lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_set_ext_click_area(b, 6);
-  lv_obj_set_style_transform_zoom(b, 236, LV_STATE_PRESSED);          // 92% при нажатии
-  lv_obj_set_style_img_recolor(b, lv_color_black(), LV_STATE_PRESSED);
-  lv_obj_set_style_img_recolor_opa(b, LV_OPA_20, LV_STATE_PRESSED);
+  lv_obj_add_event_cb(b, img_button_press_cb, LV_EVENT_PRESSED, NULL);
+  lv_obj_add_event_cb(b, img_button_press_cb, LV_EVENT_RELEASED, NULL);
+  lv_obj_add_event_cb(b, img_button_press_cb, LV_EVENT_PRESS_LOST, NULL);
   lv_obj_add_event_cb(b, action_cb, LV_EVENT_CLICKED, (void *)(intptr_t)act);
   return b;
 }
