@@ -270,7 +270,7 @@ static void egg_show_idle() {
 }
 
 static bool wobble_frames_init() {
-#ifdef HAVE_ANIMS
+#ifdef HAVE_ANIM_WOBBLE
   const Anim &an = anim_wobble;
   wobFrames = (lv_img_dsc_t *)calloc(an.count, sizeof(lv_img_dsc_t));
   if (!wobFrames) return false;
@@ -308,7 +308,7 @@ static void wobble_stop() {
 }
 
 static void wobble_tick(lv_timer_t *) {
-#ifdef HAVE_ANIMS
+#ifdef HAVE_ANIM_WOBBLE
   if (++wobIdx >= wobCount) { wobble_stop(); return; }
   const AnimFrame &f = anim_wobble.frames[wobIdx];
   lv_img_set_src(eggImg, &wobFrames[wobIdx]);

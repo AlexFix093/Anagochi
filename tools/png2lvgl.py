@@ -284,6 +284,24 @@ def _anchor(im: Image.Image):
     return w / 2.0, h
 
 
+def write_anim_header(built):
+    """anim.h есть всегда; HAVE_ANIM_<ИМЯ> — только для анимаций, у которых есть кадры."""
+    (OUT / "anim.h").write_text("""// Сгенерировано tools/png2lvgl.py — не редактировать вручную
+#pragma once
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+// Кадр в исходном размере (RGB565 + альфа, 3 байта на пиксель). ox/oy — сдвиг в точках экрана
+// относительно положения обычного яйца (выровненного по низу-центру), чтобы точки опоры совпали.
+typedef struct { const uint8_t *data; int w, h, ox, oy; } AnimFrame;
+typedef struct { const AnimFrame *frames; int count; } Anim;
+""" + "".join(f"extern const Anim {n};\n#define HAVE_{n.upper()} 1\n" for n in built) + """#ifdef __cplusplus
+}
+#endif
+""", encoding="utf-8")
+
+
 def make_anim(folder: pathlib.Path, name: str, reverse: bool):
     import math
     files = sorted(folder.glob("*.png"), key=_frame_num, reverse=reverse)
@@ -334,22 +352,6 @@ def make_anim(folder: pathlib.Path, name: str, reverse: bool):
     parts.append("};")
     parts.append(f"const Anim {name} = {{ {name}_frames, {len(frames)} }};")
     (OUT / f"{name}.c").write_text("\n".join(parts) + "\n", encoding="utf-8")
-    hdr = (OUT / "anim.h")
-    hdr.write_text("""// Сгенерировано tools/png2lvgl.py — не редактировать вручную
-#pragma once
-#include <stdint.h>
-#ifdef __cplusplus
-extern "C" {
-#endif
-// Кадр в исходном размере (RGB565 + альфа, 3 байта на пиксель). ox/oy — сдвиг в точках экрана
-// относительно положения обычного яйца (выровненного по низу-центру), чтобы точки опоры совпали.
-typedef struct { const uint8_t *data; int w, h, ox, oy; } AnimFrame;
-typedef struct { const AnimFrame *frames; int count; } Anim;
-""" + "".join(f"extern const Anim {n};\n" for _, n, _ in ANIMS) + """#define HAVE_ANIMS 1
-#ifdef __cplusplus
-}
-#endif
-""", encoding="utf-8")
     total = sum(len(f[5]) for f in frames)
     print(f"  art/{folder.relative_to(ART).as_posix()}/ -> {name}.c ({len(frames)} кадров, {total // 1024} КБ)")
     return True
@@ -383,8 +385,8 @@ def main() -> int:
     header += ["", "#ifdef __cplusplus", "}", "#endif", ""]
     (OUT / "sprites.h").write_text("\n".join(header), encoding="utf-8")
     make_bars()
-    for d, name, reverse in ANIMS:
-        make_anim(ART / d, name, reverse)
+    built = [name for d, name, reverse in ANIMS if make_anim(ART / d, name, reverse)]
+    write_anim_header(built)
     print(f"Готово: {len(names)} спрайт(ов) в {OUT.relative_to(ROOT).as_posix()}")
     return 0
 
