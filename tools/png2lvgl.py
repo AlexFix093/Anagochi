@@ -71,7 +71,8 @@ def make_inhale(im: Image.Image) -> Image.Image:
     return out
 
 
-BTN_ICON = 18   # иконки кнопок (art/ui/ui_btn_*.png): вписываем в 18×18 пикселей арта (54 точки)
+BTN_ICON = 24       # иконки кнопок (art/ui/ui_btn_*.png): до 24×24 пикселей арта — как есть, больше — уменьшаем
+BTN_ICON_SCALE = 2  # и увеличиваем ×2 (а не ×3), чтобы иконка помещалась внутри кружка с запасом
 
 
 def fit_icon(im: Image.Image) -> Image.Image:
@@ -92,9 +93,11 @@ def fit_icon(im: Image.Image) -> Image.Image:
 def convert(png: pathlib.Path, im: Image.Image = None, name: str = None) -> str:
     if im is None:
         im = Image.open(png).convert("RGBA")
-        if png.stem.startswith("ui_btn_"):
-            im = fit_icon(im)
-    im = im.resize((im.width * SCALE, im.height * SCALE), Image.NEAREST)
+    scale = SCALE
+    if png.stem.startswith("ui_btn_"):
+        im = fit_icon(im)
+        scale = BTN_ICON_SCALE
+    im = im.resize((im.width * scale, im.height * scale), Image.NEAREST)
     w, h = im.size
     data = bytearray()
     for r, g, b, a in im.getdata():

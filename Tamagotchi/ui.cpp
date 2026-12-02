@@ -606,7 +606,7 @@ static lv_obj_t *make_button(int x, int y, const char *text, lv_color_t c, Actio
     lv_obj_t *im = lv_img_create(b);
     lv_img_set_src(im, icon);
     lv_img_set_antialias(im, false);
-    const int maxSide = 54;                       // внутри кружка 72 с рамкой
+    const int maxSide = 66;                       // внутри кружка 72 с рамкой 3
     int side = icon->header.w > icon->header.h ? icon->header.w : icon->header.h;
     if (side > maxSide) lv_img_set_zoom(im, (uint16_t)(256 * maxSide / side));   // слишком большая — уменьшим
     lv_obj_center(im);
