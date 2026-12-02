@@ -17,6 +17,9 @@ static const char *const LOVE_NOTES[] = {
   "Thank you for caring",
 };
 
+// --- Отладка ---
+#define PERF_LOG              1        // 1 = раз в 2 с печатать в Serial частоту кадров и загрузку
+
 // --- Звук ---
 #define SOUND_VOLUME          100      // громкость 0..100 (100 = максимум без искажений)
 #define SOUND_BRIGHT          40       // тембр 0..100: 0 = мягкий, 100 = звонкий 8-бит (громче на слух)

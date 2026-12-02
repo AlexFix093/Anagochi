@@ -32,6 +32,7 @@ void hal_set_idle_cb(void (*cb)(bool)) { idleCb = cb; }
 static bool swallowTouch = false;   // первое касание по тёмному экрану только будит
 
 static uint32_t bootEpoch  = 0;
+static volatile uint32_t perfFrames = 0;   // кадров, отправленных на экран (для замера плавности)
 static int64_t  bootUs = 0;
 
 // CO5300 требует, чтобы области обновления начинались с чётной и кончались на нечётной координате
@@ -50,6 +51,7 @@ static void flush_cb(lv_disp_drv_t *disp, const lv_area_t *a, lv_color_t *px) {
   gfx->draw16bitRGBBitmap(a->x1, a->y1, (uint16_t *)&px->full, w, h);
 #endif
   lv_disp_flush_ready(disp);
+  if (lv_disp_flush_is_last(disp)) perfFrames++;
 }
 
 static void touch_read_cb(lv_indev_drv_t *, lv_indev_data_t *data) {
@@ -258,7 +260,23 @@ static void pwr_key_poll() {
 }
 
 void hal_loop() {
+  // Замер плавности: раз в 2 с печатаем в Serial кадры/с и сколько мс уходит на отрисовку
+  static uint32_t perfT0 = millis(), perfBusy = 0, perfMax = 0;
+  uint32_t t0 = micros();
   lv_timer_handler();
+  uint32_t dt = micros() - t0;
+  perfBusy += dt;
+  if (dt > perfMax) perfMax = dt;
+  if (millis() - perfT0 >= 2000) {
+#if PERF_LOG
+    if (screenOn)
+      Serial.printf("[perf] %.1f fps, draw %lu%% of time, slowest %lu ms, free RAM %u KB, PSRAM %u KB\n",
+                    perfFrames * 1000.0f / (millis() - perfT0), (unsigned long)(perfBusy / 10 / (millis() - perfT0)),
+                    (unsigned long)(perfMax / 1000), (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+                    (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
+#endif
+    perfT0 = millis(); perfFrames = 0; perfBusy = 0; perfMax = 0;
+  }
   if (screenOn && lv_disp_get_inactive_time(NULL) > SCREEN_TIMEOUT_MS) screen_off();
   if (!screenOn) {
 #if SHAKE_TO_WAKE

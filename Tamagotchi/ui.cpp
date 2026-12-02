@@ -40,7 +40,11 @@ static void *alloc_big(size_t n);
 
 static bool bars_init(lv_obj_t *parent) {
   const int W = ui_bars_w * BARS_SCALE, H = ui_bars_h * BARS_SCALE;
+#ifdef ARDUINO
+  barsBuf = (uint8_t *)heap_caps_malloc((size_t)W * H * 3, MALLOC_CAP_SPIRAM);   // меняются редко — PSRAM
+#else
   barsBuf = (uint8_t *)alloc_big((size_t)W * H * 3);
+#endif
   if (!barsBuf) return false;
   memset(&barsImg, 0, sizeof(barsImg));
   barsImg.header.cf = LV_IMG_CF_TRUE_COLOR_ALPHA;
@@ -211,6 +215,11 @@ static int  wobbleAmp = 0;      // амплитуда в десятых доля
 
 static void *alloc_big(size_t n) {
 #ifdef ARDUINO
+  // Сначала быстрая встроенная память (если остаётся запас 64 КБ), иначе PSRAM
+  if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) > n + 64 * 1024) {
+    void *p = heap_caps_malloc(n, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (p) return p;
+  }
   return heap_caps_malloc(n, MALLOC_CAP_SPIRAM);
 #else
   return malloc(n);
