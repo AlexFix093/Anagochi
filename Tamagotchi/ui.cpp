@@ -572,14 +572,18 @@ static void anim_brightness(void *, int32_t v) { hal_set_brightness((uint8_t)v);
 // Сплошной белый без прозрачности: на каждом шаге перерисовывается только полоска между
 // старой и новой границей — это доли миллисекунды, а не перерисовка всего экрана.
 #define SCR_H 466
+#define FX_FRAME_MS 83                  // эффекты пробуждения идут "по-пиксельному": 12 кадров в секунду
 #define WAVE_A     6                    // высота волны, точек (2 пикселя арта)
 #define WAVE_LEN   120.0f               // длина волны, точек
 #define WAVE_STEP  3                    // ширина "ступеньки" волны — 1 пиксель арта
 static lv_obj_t *fillObj = nullptr;
 static int   fillTop = SCR_H;           // средняя линия края белого (SCR_H — белого нет, 0 — весь экран)
 static float wavePhase = 0;             // сдвиг волны — меняется таймером, волна бежит вбок
+static bool fillMoving = false;         // идёт стекание/подъём к fillTarget
+static int  fillTarget = SCR_H, fillStep = 0;
+static float holdK = -1;                // прогресс удержания 0..1 (-1 — не держат)
 
-static void anim_fill(void *, int32_t v);
+static void fill_stop();
 
 // ---- рассыпание белого на пиксельные квадратики (после пробуждения) ----
 #define DIS_BLOCK  27                   // размер квадратика, точек (9 пикселей арта)
@@ -639,7 +643,7 @@ static void set_fill(int top) {
 
 static void dissolve_tick(lv_timer_t *t) {
   const int total = DIS_N * DIS_N;
-  const int perTick = total * 40 / DIS_MS + 1;
+  const int perTick = total * FX_FRAME_MS / DIS_MS + 1;
   for (int k = 0; k < perTick && disNext < total; k++) {
     const int i = disOrder[disNext++];
     disAlive[i] = 0;
@@ -657,7 +661,7 @@ static void dissolve_tick(lv_timer_t *t) {
 }
 
 static void dissolve_start() {
-  lv_anim_del(nullptr, anim_fill);
+  fill_stop();
   const int total = DIS_N * DIS_N;
   for (int i = 0; i < total; i++) { disAlive[i] = 1; disOrder[i] = i; }
   for (int i = total - 1; i > 0; i--) {      // перемешать порядок
@@ -669,27 +673,36 @@ static void dissolve_start() {
   fillTop = 0;
   lv_obj_invalidate(fillObj);
   if (disTimer) lv_timer_del(disTimer);
-  disTimer = lv_timer_create(dissolve_tick, 40, NULL);
+  disTimer = lv_timer_create(dissolve_tick, FX_FRAME_MS, NULL);
 }
 
-static void wave_tick(lv_timer_t *) {      // волна бежит, пока край белого на экране
-  if (dissolving || fillTop <= -WAVE_A || fillTop >= SCR_H) return;
-  wavePhase += 0.35f;
+static void fx_tick(lv_timer_t *) {        // общий такт эффектов пробуждения, 12 кадров/с
+  if (dissolving) return;
+  if (fillMoving) {                          // стекание/подъём к цели
+    int top = fillTop + (fillTarget > fillTop ? fillStep : -fillStep);
+    if ((fillTarget > fillTop && top >= fillTarget) || (fillTarget < fillTop && top <= fillTarget)) top = fillTarget;
+    set_fill(top);
+    if (fillTop == fillTarget) fillMoving = false;
+  } else if (holdK >= 0) {                   // держат палец: белый поднимается по прогрессу
+    set_fill((int)(SCR_H * (1.0f - holdK)));
+    hal_set_brightness((uint8_t)(AOD_BRIGHTNESS + (255 - AOD_BRIGHTNESS) * holdK));
+  }
+  if (fillTop <= -WAVE_A || fillTop >= SCR_H) return;
+  wavePhase += 0.7f;                         // волна бежит
   invalidate_rows(fillTop - WAVE_A - WAVE_STEP, fillTop + WAVE_A + WAVE_STEP);
 }
 
-static void anim_fill(void *, int32_t v) { set_fill(v); }
+// Край белого движется ступеньками 12 кадров/с. Всё (подъём, стекание, бег волны) делает
+// один общий такт fx_tick, чтобы на экране менялось строго 12 раз в секунду.
+
+static void fill_stop() { fillMoving = false; holdK = -1; }
 
 static void fill_to(int to, uint32_t ms) {
-  lv_anim_del(nullptr, anim_fill);
-  lv_anim_t a;
-  lv_anim_init(&a);
-  lv_anim_set_var(&a, nullptr);
-  lv_anim_set_exec_cb(&a, anim_fill);
-  lv_anim_set_values(&a, fillTop, to);
-  lv_anim_set_time(&a, ms);
-  lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
-  lv_anim_start(&a);
+  holdK = -1;
+  fillTarget = to;
+  const int frames = LV_MAX(1, (int)(ms / FX_FRAME_MS));
+  fillStep = LV_MAX(1, LV_ABS(to - fillTop) / frames + 1);
+  fillMoving = true;
 }
 
 static void brightness_to(int from, int to, uint32_t ms) {
@@ -897,7 +910,7 @@ void ui_init(Pet *p) {
   lv_obj_set_size(fillObj, SCR_H, SCR_H);
   lv_obj_clear_flag(fillObj, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_add_event_cb(fillObj, fill_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
-  lv_timer_create(wave_tick, 40, NULL);
+  lv_timer_create(fx_tick, FX_FRAME_MS, NULL);
 
   lv_timer_create(blink_cb, 3000, NULL);
   start_idle_bounce();
@@ -985,14 +998,14 @@ static void aod_touch_cb(lv_event_t *e) {
     if (k >= 1.0f) {                                     // додержал — просыпаемся
       holding = false;
       haptics_stop();
-      lv_anim_del(nullptr, anim_fill);
+      fill_stop();
       set_fill(0);                                       // экран полностью белый
       hal_screen_wake();
       return;
     }
     haptics_level(0.15f + 0.85f * k);                    // жжж — сильнее, сильнее…
-    hal_set_brightness((uint8_t)(AOD_BRIGHTNESS + (255 - AOD_BRIGHTNESS) * k));   // ярче
-    set_fill((int)(SCR_H * (1.0f - k)));                 // белый поднимается снизу вверх
+    fillMoving = false;
+    holdK = k;                                           // белый поднимается и экран ярчает — в такте fx_tick
   }
 #else
   if (code == LV_EVENT_SHORT_CLICKED) hal_screen_wake();
