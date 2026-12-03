@@ -1158,7 +1158,8 @@ static void battery_update() {
                    : pct >= 35 ? LV_SYMBOL_BATTERY_2
                    : pct >= 10 ? LV_SYMBOL_BATTERY_1 : LV_SYMBOL_BATTERY_EMPTY;
   const char *state = charging ? " " LV_SYMBOL_CHARGE " charging" : (usb ? " " LV_SYMBOL_USB " full" : "");
-  if (pct < 0) lv_label_set_text_fmt(lblBattery, "%s no battery%s", icon, usb ? " " LV_SYMBOL_USB : "");
+  if (pct < 0 && !usb) lv_label_set_text_fmt(lblBattery, "%s ?%%", icon);   // работаем от батареи, но заряд не прочитался
+  else if (pct < 0) lv_label_set_text_fmt(lblBattery, "%s no battery " LV_SYMBOL_USB, icon);
   else         lv_label_set_text_fmt(lblBattery, "%s %d%%%s", icon, pct, state);
   lv_obj_set_style_text_color(lblBattery, charging ? lv_color_hex(0x9BE564)
                                          : pct >= 0 && pct < 15 ? lv_color_hex(0xFF6B6B)

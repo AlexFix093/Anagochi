@@ -364,9 +364,26 @@ void hal_loop() {
 
 uint32_t hal_now() { return bootEpoch + (uint32_t)((esp_timer_get_time() - bootUs) / 1000000); }
 
+// Процент заряда. Одиночный сбой чтения по I2C или "батарея не найдена" на долю секунды
+// не показываем: держим последнее хорошее значение, "нет батареи" — только после 5 неудач подряд.
+// Если плата работает без USB, батарея точно есть — тогда "нет батареи" не показываем вовсе.
 int hal_battery_percent() {
-  if (!pmuOk || !pmu.isBatteryConnect()) return -1;
-  return pmu.getBatteryPercent();
+  static int last = -1, fails = 0, logged = -2;
+  if (!pmuOk) return -1;
+  const int raw = pmu.getBatteryPercent();           // -1, если микросхема считает, что батареи нет
+  int pct;
+  if (raw >= 0 && raw <= 100) { last = raw; fails = 0; pct = raw; }
+  else {
+    fails++;
+    const bool onBattery = !pmu.isVbusIn();
+    pct = (fails < 5 || onBattery) ? last : -1;
+  }
+  if (raw != logged && (raw < 0 || raw > 100 || logged < 0)) {   // в Serial — только когда что-то странное
+    Serial.printf("[battery] raw %d, connect %d, vbus %d, %u mV, shown %d\n", raw, (int)pmu.isBatteryConnect(),
+                  (int)pmu.isVbusIn(), (unsigned)pmu.getBattVoltage(), pct);
+    logged = raw;
+  }
+  return pct;
 }
 
 bool hal_is_charging() { return pmuOk && pmu.isCharging(); }
