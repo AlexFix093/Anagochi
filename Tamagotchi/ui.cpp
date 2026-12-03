@@ -595,12 +595,51 @@ static uint16_t disOrder[DIS_N * DIS_N];          // случайный поря
 static int      disNext = 0;
 static lv_timer_t *disTimer = nullptr;
 
+// ---- "открывающийся глаз": в белом из центра растёт круглое окно с пиксельным краем ----
+#define IRIS_PX     9                   // ступенька края круга, точек (3 пикселя арта)
+#define IRIS_FRAMES 7                   // кадров при 12 к/с (~0.6 с)
+#define IRIS_RMAX   250                 // радиус, при котором белого на круглом экране не остаётся
+#define IRIS_GROUP  36                  // перерисовка полосами по 36 строк: ≤ 26 маленьких областей за кадр
+#define SCR_C       (SCR_H / 2)
+static int irisR = -1;                  // текущий радиус окна (-1 — эффекта нет)
+static int irisFrame = 0;
+static lv_timer_t *irisTimer = nullptr;
+
+// Полуширина окна в ряду-ступеньке, где центр ступеньки на dy от центра экрана (-1 — окна нет)
+static int iris_hw(int r, int dy) {
+  if (r <= 0 || LV_ABS(dy) >= r) return -1;
+  int hw = 0;
+  while ((hw + IRIS_PX) * (hw + IRIS_PX) + dy * dy <= r * r) hw += IRIS_PX;   // ступеньками по IRIS_PX
+  return hw;
+}
+// Ступеньки по вертикали выровнены по центру экрана, чтобы круг был симметричным
+static inline int iris_band_y0(int k) { return SCR_C - IRIS_PX / 2 + k * IRIS_PX; }
+
 static void fill_draw_cb(lv_event_t *e) {
   lv_draw_ctx_t *ctx = lv_event_get_draw_ctx(e);
   lv_draw_rect_dsc_t d;
   lv_draw_rect_dsc_init(&d);
   d.bg_color = lv_color_white();
   d.bg_opa = LV_OPA_COVER;
+  if (irisR >= 0) {                     // белое с круглым окном: по ряду-ступеньке — кусок слева и справа
+    const lv_area_t *clip = ctx->clip_area;
+    const int k0 = (int)floorf((clip->y1 - iris_band_y0(0)) / (float)IRIS_PX);
+    for (int k = k0; iris_band_y0(k) <= clip->y2; k++) {
+      const int y0 = iris_band_y0(k);
+      const int hw = iris_hw(irisR, y0 + IRIS_PX / 2 - SCR_C);
+      if (hw < 0) {
+        lv_area_t a = { 0, (lv_coord_t)y0, SCR_H - 1, (lv_coord_t)(y0 + IRIS_PX - 1) };
+        lv_draw_rect(ctx, &d, &a);
+      } else {
+        const int half = hw + IRIS_PX / 2 + 1;   // окно симметрично вокруг центрального столбика
+        lv_area_t l = { 0, (lv_coord_t)y0, (lv_coord_t)(SCR_C - half), (lv_coord_t)(y0 + IRIS_PX - 1) };
+        lv_area_t r = { (lv_coord_t)(SCR_C + half), (lv_coord_t)y0, SCR_H - 1, (lv_coord_t)(y0 + IRIS_PX - 1) };
+        lv_draw_rect(ctx, &d, &l);
+        lv_draw_rect(ctx, &d, &r);
+      }
+    }
+    return;
+  }
   if (dissolving) {                     // рисуем только оставшиеся квадратики в перерисовываемой области
     const lv_area_t *clip = ctx->clip_area;
     for (int by = clip->y1 / DIS_BLOCK; by <= clip->y2 / DIS_BLOCK && by < DIS_N; by++)
@@ -676,8 +715,57 @@ static void dissolve_start() {
   disTimer = lv_timer_create(dissolve_tick, FX_FRAME_MS, NULL);
 }
 
+// Перерисовать только то, что изменилось между радиусами r0 и r1 (кольцо), полосами по IRIS_GROUP строк
+static void iris_invalidate(int r0, int r1) {
+  if (r1 > SCR_C * 2 / 3) { lv_obj_invalidate(fillObj); return; }   // кольцо уже почти весь экран — проще целиком
+  for (int gy = SCR_C - r1 - IRIS_PX; gy < SCR_C + r1 + IRIS_PX; gy += IRIS_GROUP) {
+    int xin = SCR_C, xout = SCR_C;           // в этой полосе: край нового окна (дальше) и старого (ближе к центру)
+    bool any = false;
+    for (int y = gy; y < gy + IRIS_GROUP; y += IRIS_PX / 3) {
+      const int k = (int)floorf((y - iris_band_y0(0)) / (float)IRIS_PX);
+      const int dy = iris_band_y0(k) + IRIS_PX / 2 - SCR_C;
+      const int h1 = iris_hw(r1, dy), h0 = iris_hw(r0, dy);
+      if (h1 < 0) continue;
+      any = true;
+      xout = LV_MIN(xout, SCR_C - (h1 + IRIS_PX / 2 + 1));
+      xin = LV_MAX(xin, h0 < 0 ? SCR_C : SCR_C - (h0 + IRIS_PX / 2 + 1));
+    }
+    if (!any) continue;
+    const lv_coord_t y0 = LV_MAX(0, gy - IRIS_PX), y1 = LV_MIN(SCR_H - 1, gy + IRIS_GROUP + IRIS_PX);
+    lv_area_t l = { (lv_coord_t)LV_MAX(0, xout - 1), y0, (lv_coord_t)(xin + 1), y1 };
+    lv_area_t r = { (lv_coord_t)(SCR_H - 1 - xin - 1), y0, (lv_coord_t)LV_MIN(SCR_H - 1, SCR_H - xout), y1 };
+    lv_obj_invalidate_area(fillObj, &l);
+    lv_obj_invalidate_area(fillObj, &r);
+  }
+}
+
+static void iris_tick(lv_timer_t *t) {
+  irisFrame++;
+  if (irisFrame >= IRIS_FRAMES) {          // окно открылось на весь экран
+    irisR = -1;                            // белое осталось только в углах — их на круглом экране не видно,
+    fillTop = SCR_H;                       // поэтому отдельно не перерисовываем
+    lv_timer_del(t);
+    irisTimer = nullptr;
+    return;
+  }
+  const float x = (float)irisFrame / IRIS_FRAMES;
+  const int r = (int)(IRIS_RMAX * x * x * (3 - 2 * x));   // медленно → быстро → медленно, как веко
+  iris_invalidate(irisR, r);
+  irisR = r;
+}
+
+static void iris_start() {
+  fill_stop();
+  irisR = 0;
+  irisFrame = 0;
+  fillTop = 0;
+  lv_obj_invalidate(fillObj);
+  if (irisTimer) lv_timer_del(irisTimer);
+  irisTimer = lv_timer_create(iris_tick, FX_FRAME_MS, NULL);
+}
+
 static void fx_tick(lv_timer_t *) {        // общий такт эффектов пробуждения, 12 кадров/с
-  if (dissolving) return;
+  if (dissolving || irisR >= 0) return;
   if (fillMoving || holdK >= 0) hal_no_sleep_for(300);   // пока волна двигается — чип не засыпает
   if (fillMoving) {                          // стекание/подъём к цели
     int top = fillTop + (fillTarget > fillTop ? fillStep : -fillStep);
@@ -1046,9 +1134,13 @@ void ui_set_aod(bool on) {
     haptics_stop();
     lv_scr_load(mainScr);
     haptics_play(HAP_WAKE);
-    if (fillTop < SCR_H) {                     // разбудили удержанием: белый рассыпается на квадратики
+    if (fillTop < SCR_H) {                     // разбудили удержанием: белое открывается "глазом" или рассыпается
       hal_set_brightness(SCREEN_BRIGHTNESS);
+#if WAKE_REVEAL == 1
+      iris_start();
+#else
       dissolve_start();
+#endif
     } else {
       brightness_to(0, SCREEN_BRIGHTNESS, 450);  // разбудили кнопкой: проявление из темноты
     }
