@@ -269,7 +269,8 @@ extern const uint8_t ui_bars_empty[], ui_bars_full[], ui_bars_label[];
 #                                 положение берётся из холста, без поиска (кадры из tools/make_wobble.py)
 # Папки с кадрами, которые ещё не подключены: их не конвертируем (иначе каждый кадр стал бы
 # отдельным большим спрайтом в прошивке)
-WAITING_DIRS = ["egg/wobble_auto"]          # прежнее сгенерированное покачивание (tools/make_wobble.py)
+WAITING_DIRS = ["egg/wobble_auto",          # прежнее сгенерированное покачивание (tools/make_wobble.py)
+                "sleep"]                    # анимация сна на зарядке — ещё не подключена
 ANIMS = [("egg/wobble_new",  "anim_wobble", False, ("canvas", 0)),   # нарисовано в Aseprite, холст = яйцо
          ("egg/shy_auto",    "anim_shy",    False, ("canvas", 12))]
 ANIM_REF = "egg/egg_idle_0.png"     # кадр "стоит ровно": к нему привязывается точка опоры
