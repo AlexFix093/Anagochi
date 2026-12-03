@@ -61,13 +61,13 @@ static void flush_cb(lv_disp_drv_t *disp, const lv_area_t *a, lv_color_t *px) {
   lv_disp_flush_ready(disp);
 }
 
+static bool touchDown = false;      // палец сейчас на экране
 static void touch_read_cb(lv_indev_drv_t *, lv_indev_data_t *data) {
-  static bool wasPressed = false;
   static int16_t lx = 0, ly = 0;
   int16_t x[1], y[1];
 
   data->state = LV_INDEV_STATE_REL;
-  if (!touchIrq && !wasPressed) { data->point.x = lx; data->point.y = ly; return; }
+  if (!touchIrq && !touchDown) { data->point.x = lx; data->point.y = ly; return; }
   touchIrq = false;
 
   bool pressed = touch.getPoint(x, y, 1) > 0;
@@ -75,14 +75,14 @@ static void touch_read_cb(lv_indev_drv_t *, lv_indev_data_t *data) {
   data->point.x = lx;
   data->point.y = ly;
 
-  // В режиме ожидания касания передаются экрану ожидания: там тап будит (если TOUCH_WAKE),
-  // а свайп переключает "сон / часы". Будить тут же, в драйвере, больше не нужно.
+  // В режиме ожидания касания передаются экрану ожидания: там удержание будит (WAKE_HOLD_MS),
+  // а свайп переключает "сон / часы".
   if (swallowTouch) {
     if (!pressed) swallowTouch = false;  // ждём, пока палец уберут
-    wasPressed = pressed;
+    touchDown = pressed;
     return;
   }
-  wasPressed = pressed;
+  touchDown = pressed;
   data->state = pressed ? LV_INDEV_STATE_PR : LV_INDEV_STATE_REL;
 }
 
@@ -196,6 +196,10 @@ static uint32_t idleSince = 0;     // когда начался режим ож�
 void hal_screen_wake() {
   if (screenOn) return;
   screenDark = false;
+  if (touchDown) swallowTouch = true;   // палец, которым будили, ещё на экране — не нажимать им кнопки
+#if !SHAKE_TO_WAKE
+  if (imuOk) imu.enableAccelerometer(); // датчик движения нужен днём (игра "Прогулка")
+#endif
   gfx->displayOn();
   gfx->setBrightness(SCREEN_BRIGHTNESS);
   screenOn = true;
@@ -208,6 +212,9 @@ static void screen_off() {
   if (!screenOn) return;
   screenOn = false;
   idleSince = millis();
+#if !SHAKE_TO_WAKE
+  if (imuOk) imu.disableAccelerometer(); // в ожидании тряской не будим — датчик не нужен
+#endif
 #if AOD_ENABLED
   if (idleCb) idleCb(true);
   gfx->setBrightness(AOD_BRIGHTNESS);
@@ -330,7 +337,7 @@ void hal_loop() {
     }
 #endif
 #if LIGHT_SLEEP
-    if (!screenOn && !keepAwake && !usbCached) light_sleep_tick();
+    if (!screenOn && !keepAwake && !usbCached && !touchDown) light_sleep_tick();   // пока палец на экране — не спим
 #endif
   }
 }

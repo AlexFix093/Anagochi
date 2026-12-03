@@ -53,7 +53,8 @@ void hal_set_idle_cb(void (*cb)(bool)) { idleCb = cb; }
 static bool keepAwake = false;
 void hal_set_keep_awake(bool on) { keepAwake = on; lastInput = GetTickCount(); }
 bool hal_accel(float *, float *, float *) { return false; }
-void hal_screen_wake() { lastInput = GetTickCount(); if (idle) { idle = false; if (idleCb) idleCb(false); } }
+static bool mouseDownG = false, swallowG = false;   // см. ниже: палец, которым будили, не нажимает кнопки
+void hal_screen_wake() { lastInput = GetTickCount(); if (idle) { idle = false; if (mouseDownG) swallowG = true; if (idleCb) idleCb(false); } }
 bool hal_screen_is_on() { return !idle; }
 static void go_idle() { if (!idle) { idle = true; if (idleCb) idleCb(true); } }
 void hal_init() {}
@@ -119,8 +120,8 @@ size_t Preferences::putBool(const char *key, bool v) { uint8_t b = v; return put
 // ---------------- Окно и драйверы LVGL ----------------
 static uint32_t fb[W * H];
 static HWND hwnd;
-static bool mouseDown = false;
-static bool swallow = false;     // касание, разбудившее экран, не нажимает кнопки
+#define mouseDown mouseDownG
+#define swallow swallowG
 static int mouseX = 0, mouseY = 0;
 
 static void flush_cb(lv_disp_drv_t *disp, const lv_area_t *a, lv_color_t *px) {

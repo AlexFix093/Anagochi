@@ -712,9 +712,10 @@ void ui_init(Pet *p) {
   aodDate = lv_label_create(aodBox);
   lv_obj_set_style_text_font(aodDate, &lv_font_montserrat_20, 0);
   lv_obj_set_style_text_color(aodDate, lv_color_hex(0x8A8A9A), 0);
-#if SHAKE_TO_WAKE
+#if 1
   aodHint = lv_label_create(aodBox);
-  lv_label_set_text(aodHint, TOUCH_WAKE ? "tap or shake to wake" : "shake to wake");
+  lv_label_set_text(aodHint, WAKE_HOLD_MS > 0 ? (SHAKE_TO_WAKE ? "hold or shake to wake" : "hold to wake")
+                                              : (SHAKE_TO_WAKE ? "tap or shake to wake" : "tap to wake"));
   // (на зарядке вместо часов — анимация сна; свайп переключает)
   lv_obj_set_style_text_font(aodHint, &lv_font_montserrat_14, 0);
   lv_obj_set_style_text_color(aodHint, lv_color_hex(0x5A5A6A), 0);
@@ -731,10 +732,12 @@ void ui_init(Pet *p) {
   lv_obj_clear_flag(sleepImg, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_add_flag(sleepBox, LV_OBJ_FLAG_HIDDEN);
   sleep_init();
-  // Экран ожидания: свайп — "сон / часы", тап — разбудить (если разрешено TOUCH_WAKE)
+  // Экран ожидания: свайп — "сон / часы", удержание пальца — разбудить
   lv_obj_clear_flag(aodScr, LV_OBJ_FLAG_GESTURE_BUBBLE);   // жест ловит сам экран (иначе "всплывает" в никуда)
   lv_obj_add_event_cb(aodScr, aod_touch_cb, LV_EVENT_GESTURE, NULL);
   lv_obj_add_event_cb(aodScr, aod_touch_cb, LV_EVENT_SHORT_CLICKED, NULL);
+  lv_obj_add_event_cb(aodScr, aod_touch_cb, LV_EVENT_PRESSED, NULL);
+  lv_obj_add_event_cb(aodScr, aod_touch_cb, LV_EVENT_PRESSING, NULL);
 
   lv_timer_create(blink_cb, 3000, NULL);
   start_idle_bounce();
@@ -801,8 +804,21 @@ static void aod_touch_cb(lv_event_t *e) {
     }
     return;
   }
-  // Тап: разбудить (если разрешено касанием). Свайп только что был — это не тап.
-  if (TOUCH_WAKE && lv_tick_elaps(lastGesture) > 400) hal_screen_wake();
+  // Разбудить — удержанием пальца WAKE_HOLD_MS почти на месте (свайп не считается)
+  static uint32_t pressT = 0;
+  static lv_point_t pressP;
+  lv_point_t p;
+  lv_indev_get_point(lv_indev_get_act(), &p);
+  const lv_event_code_t code = lv_event_get_code(e);
+  if (code == LV_EVENT_PRESSED) { pressT = lv_tick_get(); pressP = p; return; }
+  if (lv_tick_elaps(lastGesture) < 400) return;          // только что был свайп
+#if WAKE_HOLD_MS > 0
+  if (code == LV_EVENT_PRESSING && lv_tick_elaps(pressT) >= WAKE_HOLD_MS &&
+      LV_ABS(p.x - pressP.x) < 25 && LV_ABS(p.y - pressP.y) < 25)
+    hal_screen_wake();
+#else
+  if (code == LV_EVENT_SHORT_CLICKED) hal_screen_wake();
+#endif
 }
 
 static void aod_update(uint32_t now) {
