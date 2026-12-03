@@ -409,16 +409,111 @@ def make_anim(folder: pathlib.Path, name: str, reverse: bool, align="anchor"):
     return True
 
 
+# ---------------- Окно состояния (art/ui/ui_popup_empty.png + ui_popup_full.png) ----------------
+# Основа — "пустая" картинка. Ячейки — связные островки пикселей, где "полная" отличается от "пустой";
+# островки делятся на полоски по высоте (сверху вниз), внутри полоски — слева направо.
+POPUP_CLOSE = (71, 3, 90, 22)      # где крестик (пиксели арта): x0, y0, x1, y1
+
+
+def _c_rgba(im, scale):
+    im = im.resize((im.width * scale, im.height * scale), Image.NEAREST)
+    data = bytearray()
+    for r, g, b, a in im.getdata():
+        if a < 128:
+            r = g = b = a = 0
+        else:
+            a = 255
+        c = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
+        data += bytes((c & 0xFF, c >> 8, a))
+    return im.width, im.height, data
+
+
+def make_popup():
+    pe, pf = ART / "ui" / "ui_popup_empty.png", ART / "ui" / "ui_popup_full.png"
+    if not (pe.exists() and pf.exists()):
+        return
+    e, f = Image.open(pe).convert("RGBA"), Image.open(pf).convert("RGBA")
+    ep, fp = e.load(), f.load()
+    diff = {(x, y) for y in range(e.height) for x in range(e.width) if ep[x, y] != fp[x, y] and fp[x, y][3] >= 128}
+    cells = []
+    while diff:
+        st, comp = [diff.pop()], []
+        while st:
+            q = st.pop(); comp.append(q)
+            for d in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                n = (q[0] + d[0], q[1] + d[1])
+                if n in diff:
+                    diff.remove(n); st.append(n)
+        if len(comp) >= 4:
+            cells.append(comp)
+    # полоски: группируем по верхнему ряду
+    cells.sort(key=lambda c: (min(p[1] for p in c), min(p[0] for p in c)))
+    bars = []
+    for c in cells:
+        top = min(p[1] for p in c)
+        if bars and abs(min(p[1] for p in bars[-1][0]) - top) <= 2:
+            bars[-1].append(c)
+        else:
+            bars.append([c])
+    for b in bars:
+        b.sort(key=lambda c: min(p[0] for p in c))
+    per = max(len(b) for b in bars)
+    parts = ["// Сгенерировано tools/png2lvgl.py из art/ui/ui_popup_*.png — не редактировать вручную",
+             '#include "ui_popup.h"', ""]
+    w, h, data = _c_rgba(e, SCALE)
+    parts.append("static const uint8_t base_map[] = {" + ",".join(str(x) for x in data) + "};")
+    parts.append(f"const lv_img_dsc_t ui_popup_base = {{ {{ LV_IMG_CF_TRUE_COLOR_ALPHA, 0, 0, {w}, {h} }}, sizeof(base_map), base_map }};")
+    entries = []
+    for bi, b in enumerate(bars):
+        for ci, c in enumerate(b):
+            xs = [p[0] for p in c]; ys = [p[1] for p in c]
+            x0, y0, x1, y1 = min(xs), min(ys), max(xs) + 1, max(ys) + 1
+            cell = Image.new("RGBA", (x1 - x0, y1 - y0), (0, 0, 0, 0))
+            cp = cell.load()
+            for x, y in c:
+                cp[x - x0, y - y0] = fp[x, y]
+            cw, chh, cd = _c_rgba(cell, SCALE)
+            parts.append(f"static const uint8_t cell_{bi}_{ci}_map[] = {{" + ",".join(str(x) for x in cd) + "};")
+            entries.append(f"  {{ {{ {{ LV_IMG_CF_TRUE_COLOR_ALPHA, 0, 0, {cw}, {chh} }}, sizeof(cell_{bi}_{ci}_map), cell_{bi}_{ci}_map }}, {x0 * SCALE}, {y0 * SCALE} }},")
+    parts.append("const PopupCell ui_popup_cells[] = {")
+    parts += entries
+    parts.append("};")
+    (OUT / "ui_popup.c").write_text("\n".join(parts) + "\n", encoding="utf-8")
+    cx0, cy0, cx1, cy1 = POPUP_CLOSE
+    (OUT / "ui_popup.h").write_text(f"""// Сгенерировано tools/png2lvgl.py — не редактировать вручную
+#pragma once
+#include <lvgl.h>
+#ifdef __cplusplus
+extern "C" {{
+#endif
+typedef struct {{ lv_img_dsc_t img; int16_t x, y; }} PopupCell;   // ячейка и её место в окне (точки экрана)
+extern const lv_img_dsc_t ui_popup_base;
+extern const PopupCell ui_popup_cells[];
+#define HAVE_UI_POPUP 1
+#define POPUP_BARS {len(bars)}
+#define POPUP_CELLS {per}
+#define POPUP_CLOSE_X {cx0 * SCALE}
+#define POPUP_CLOSE_Y {cy0 * SCALE}
+#define POPUP_CLOSE_W {(cx1 - cx0) * SCALE}
+#define POPUP_CLOSE_H {(cy1 - cy0) * SCALE}
+#ifdef __cplusplus
+}}
+#endif
+""", encoding="utf-8")
+    print(f"  art/ui/ui_popup_* -> ui_popup.c ({w}x{h}, полосок {len(bars)}, ячеек {[len(b) for b in bars]}, {len(data) // 1024} КБ)")
+
+
 def main() -> int:
     OUT.mkdir(parents=True, exist_ok=True)
-    for old in list(OUT.glob("spr_*.c")) + list(OUT.glob("ui_bars.*")) + list(OUT.glob("anim_*.*")):
+    for old in list(OUT.glob("spr_*.c")) + list(OUT.glob("ui_bars.*")) + list(OUT.glob("anim_*.*")) + list(OUT.glob("ui_popup.*")):
         old.unlink()
     anim_dirs = {(ART / a[0]).resolve() for a in ANIMS} | {(ART / d).resolve() for d in WAITING_DIRS}
     pngs = sorted(p for p in ART.rglob("*.png")
                   if "templates" not in p.parts            # шаблоны не конвертируем
                   and "archive" not in p.parts             # архив не конвертируем
                   and p.parent.resolve() not in anim_dirs  # кадры анимаций — отдельным форматом (make_anim)
-                  and not p.stem.startswith("ui_bars_"))   # полоски — отдельным форматом (make_bars)
+                  and not p.stem.startswith("ui_bars_")    # полоски — отдельным форматом (make_bars)
+                  and not p.stem.startswith("ui_popup_"))  # окно состояния — отдельным форматом (make_popup)
     if not pngs:
         print("В art/ нет PNG")
         return 1
@@ -438,6 +533,7 @@ def main() -> int:
     header += ["", "#ifdef __cplusplus", "}", "#endif", ""]
     (OUT / "sprites.h").write_text("\n".join(header), encoding="utf-8")
     make_bars()
+    make_popup()
     built = [name for d, name, reverse, align in ANIMS if make_anim(ART / d, name, reverse, align)]
     write_anim_header(built)
     print(f"Готово: {len(names)} спрайт(ов) в {OUT.relative_to(ROOT).as_posix()}")

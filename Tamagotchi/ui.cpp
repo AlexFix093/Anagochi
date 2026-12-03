@@ -17,6 +17,7 @@
 #include "src/sprites/ui_bars.h"
 #include "src/sprites/anim.h"
 #include "src/sprites/room_fx.h"
+#include "src/sprites/ui_popup.h"
 
 static Pet *pet;
 
@@ -819,16 +820,6 @@ static void hold_cancel() {             // отпустили раньше вр�
 }
 
 // Удержание питомца ~2 с — включить/выключить звук (при включении играет тест-гамма)
-static void sound_hold_cb(lv_event_t *e) {
-  static int repeats = 0;
-  if (lv_event_get_code(e) == LV_EVENT_PRESSED) { repeats = 0; return; }
-  if (++repeats != 16) return;          // LONG_PRESSED_REPEAT приходит каждые 100 мс после 0.4 с
-  bool on = !audio_enabled();
-  audio_set_enabled(on);
-  say(on ? LV_SYMBOL_VOLUME_MAX " Sound ON" : LV_SYMBOL_MUTE " Sound OFF");
-  if (on) audio_play(SFX_TEST);
-  ui_update(hal_now());
-}
 
 // ---------------- Комната на фоне ----------------
 // Оживление комнаты (tools/make_room_fx.py): листья, пар, гирлянда, фонарь, звезда — маленькие
@@ -978,6 +969,137 @@ static void room_init(lv_obj_t *scr) {
 #endif
 }
 
+// ---------------- Окно состояния (долгое нажатие на питомца) ----------------
+// Картинка art/ui/ui_popup_empty.png, ячейки — из ui_popup_full.png (tools/png2lvgl.py).
+// Появляется "пиксельно", 12 к/с: выезжает снизу с подскоком, потом ячейки заполняются по одной.
+// Закрывается только крестиком: пока окно открыто, остальной экран не нажимается.
+#define TOP_BARS 0                      // 1 — вернуть полоски по верху экрана
+static lv_obj_t *popLayer = nullptr, *popBox = nullptr;
+#ifdef HAVE_UI_POPUP
+static lv_obj_t *popCell[POPUP_BARS][POPUP_CELLS];
+#endif
+static int popWant[2] = { 0, 0 };       // сколько ячеек должно гореть
+static int popShown = 0;                // сколько уже показано (для анимации заполнения)
+static int popStep = -1;                // кадр анимации (-1 — не идёт)
+static bool popClosing = false;
+static lv_timer_t *popTimer = nullptr;
+static const int16_t POP_IN[]  = { 270, 120, -24, 9, 0 };   // сдвиг вниз от места, точек (кратно 3)
+static const int16_t POP_OUT[] = { -12, 36, 141, 270 };
+#define POP_Y (-6)                      // окно чуть выше центра
+
+
+static int pop_cells(float v) { return v <= 0 ? 0 : LV_MIN(5, (int)ceilf(v / 20.0f - 0.001f)); }   // 1..20 → 1, 81..100 → 5
+
+static void popup_cells_show(int n) {
+#ifdef HAVE_UI_POPUP
+  for (int b = 0; b < POPUP_BARS && b < 2; b++)
+    for (int c = 0; c < POPUP_CELLS; c++) {
+      if (c < LV_MIN(n, popWant[b])) lv_obj_clear_flag(popCell[b][c], LV_OBJ_FLAG_HIDDEN);
+      else lv_obj_add_flag(popCell[b][c], LV_OBJ_FLAG_HIDDEN);
+    }
+#else
+  (void)n;
+#endif
+}
+
+static void popup_tick(lv_timer_t *t) {
+  popStep++;
+  if (popClosing) {
+    if (popStep >= (int)(sizeof(POP_OUT) / sizeof(POP_OUT[0]))) {
+      lv_obj_add_flag(popLayer, LV_OBJ_FLAG_HIDDEN);
+      lv_timer_del(t); popTimer = nullptr; popStep = -1;
+      return;
+    }
+    lv_obj_align(popBox, LV_ALIGN_CENTER, 0, POP_Y + POP_OUT[popStep]);
+    return;
+  }
+  const int nIn = sizeof(POP_IN) / sizeof(POP_IN[0]);
+  if (popStep < nIn) {                  // выезжает с подскоком
+    lv_obj_align(popBox, LV_ALIGN_CENTER, 0, POP_Y + POP_IN[popStep]);
+    return;
+  }
+  // приземлилось — ячейки загораются по одной
+  if (popShown < LV_MAX(popWant[0], popWant[1])) {
+    popup_cells_show(++popShown);
+    return;
+  }
+  lv_timer_del(t); popTimer = nullptr; popStep = -1;
+}
+
+static void popup_start(bool closing) {
+  popClosing = closing;
+  popStep = -1;
+  if (popTimer) lv_timer_del(popTimer);
+  popTimer = lv_timer_create(popup_tick, FX_FRAME_MS, NULL);
+  popup_tick(popTimer);
+}
+
+static void popup_open() {
+  if (!popLayer || !lv_obj_has_flag(popLayer, LV_OBJ_FLAG_HIDDEN)) return;
+  const PetState &s = pet->state();
+  popWant[0] = pop_cells(s.satiety);
+  popWant[1] = pop_cells(s.fun);
+  popShown = 0;
+  popup_cells_show(0);
+  lv_obj_clear_flag(popLayer, LV_OBJ_FLAG_HIDDEN);
+  haptics_play(HAP_TICK);
+  popup_start(false);
+}
+
+static void popup_close_cb(lv_event_t *) {
+  if (popClosing && popTimer) return;
+  haptics_play(HAP_TICK);
+  popup_cells_show(5);                  // если закрыли во время заполнения — показать всё как есть
+  popup_start(true);
+}
+
+static void popup_long_cb(lv_event_t *) {
+  if (shyPlaying) return;
+  popup_open();
+}
+
+static void popup_update(float satiety, float fun) {   // раз в секунду: значения могли измениться
+  if (!popLayer || lv_obj_has_flag(popLayer, LV_OBJ_FLAG_HIDDEN) || popTimer) return;
+  popWant[0] = pop_cells(satiety);
+  popWant[1] = pop_cells(fun);
+  popup_cells_show(5);
+}
+
+static void popup_init(lv_obj_t *scr) {
+#ifdef HAVE_UI_POPUP
+  popLayer = lv_obj_create(scr);       // невидимый слой на весь экран: ловит нажатия мимо окна
+  lv_obj_remove_style_all(popLayer);
+  lv_obj_set_size(popLayer, SCR_H, SCR_H);
+  lv_obj_add_flag(popLayer, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_clear_flag(popLayer, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_GESTURE_BUBBLE);
+  lv_obj_add_flag(popLayer, LV_OBJ_FLAG_HIDDEN);
+  popBox = lv_img_create(popLayer);
+  lv_img_set_src(popBox, &ui_popup_base);
+  lv_obj_set_size(popBox, ui_popup_base.header.w, ui_popup_base.header.h);   // ровно по картинке, иначе она повторится по краю
+  lv_obj_align(popBox, LV_ALIGN_CENTER, 0, POP_Y);
+  for (int b = 0; b < POPUP_BARS && b < 2; b++)
+    for (int c = 0; c < POPUP_CELLS; c++) {
+      const PopupCell &pc = ui_popup_cells[b * POPUP_CELLS + c];
+      popCell[b][c] = lv_img_create(popBox);
+      lv_img_set_src(popCell[b][c], &pc.img);
+      lv_obj_set_pos(popCell[b][c], pc.x, pc.y);
+      lv_obj_add_flag(popCell[b][c], LV_OBJ_FLAG_HIDDEN);
+    }
+  lv_obj_t *x = lv_obj_create(popBox);  // крестик: зона нажатия чуть больше рисунка — под палец
+  lv_obj_remove_style_all(x);
+  lv_obj_set_size(x, POPUP_CLOSE_W + 18, POPUP_CLOSE_H + 18);
+  lv_obj_set_pos(x, POPUP_CLOSE_X - 9, POPUP_CLOSE_Y - 9);
+  lv_obj_add_flag(x, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_event_cb(x, popup_close_cb, LV_EVENT_CLICKED, NULL);
+  lv_obj_add_flag(popBox, LV_OBJ_FLAG_OVERFLOW_VISIBLE);   // зона крестика выходит за край картинки
+  lv_obj_clear_flag(popBox, LV_OBJ_FLAG_SCROLLABLE);        // без полосы прокрутки
+  lv_obj_set_scrollbar_mode(popBox, LV_SCROLLBAR_MODE_OFF);
+  lv_obj_set_scrollbar_mode(popLayer, LV_SCROLLBAR_MODE_OFF);
+#else
+  (void)scr;
+#endif
+}
+
 // ---------------- Публичное ----------------
 void ui_init(Pet *p) {
   pet = p;
@@ -988,7 +1110,7 @@ void ui_init(Pet *p) {
 
   // Шкалы по верхнему краю: сытость, радость, чистота, энергия
   // Три дуги симметрично относительно верха экрана (270°): по 44° с зазором 4°
-  if (!bars_init(scr)) {                 // нет памяти — простые дуги вместо пиксельных полосок
+  if (TOP_BARS && !bars_init(scr)) {     // нет памяти — простые дуги вместо пиксельных полосок
     arcSatiety = make_stat_arc(200, 244, C_SATIETY);
     arcFun     = make_stat_arc(248, 292, C_FUN);
     arcHygiene = make_stat_arc(296, 340, C_HYGIENE);
@@ -1001,8 +1123,7 @@ void ui_init(Pet *p) {
   lv_obj_add_flag(body, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_set_ext_click_area(body, 20);
   lv_obj_add_event_cb(body, pet_tap_cb, LV_EVENT_SHORT_CLICKED, NULL);   // короткий тап
-  lv_obj_add_event_cb(body, sound_hold_cb, LV_EVENT_PRESSED, NULL);
-  lv_obj_add_event_cb(body, sound_hold_cb, LV_EVENT_LONG_PRESSED_REPEAT, NULL);
+  lv_obj_add_event_cb(body, popup_long_cb, LV_EVENT_LONG_PRESSED, NULL);   // долгое нажатие — окно состояния
 
   eggImg = lv_img_create(body);
   lv_img_set_src(eggImg, &spr_egg_idle_0);
@@ -1077,6 +1198,7 @@ void ui_init(Pet *p) {
   lv_obj_align(lblBubble, LV_ALIGN_CENTER, 0, PET_Y - 98);
   lv_obj_add_flag(lblBubble, LV_OBJ_FLAG_HIDDEN);
   bubbleTimer = lv_timer_create(bubble_hide_cb, 2500, NULL);
+  popup_init(scr);                      // окно состояния — поверх всего на главном экране
   lv_timer_pause(bubbleTimer);
 
   // Кнопки — дугой по нижнему краю (радиус ~170 от центра)
@@ -1321,9 +1443,10 @@ static void battery_update() {
 void ui_update(uint32_t now) {
   battery_update();
   const PetState &s = pet->state();
+  popup_update(s.satiety, s.fun);
   if (barsObj) {
     bars_update(s.satiety, s.fun, s.hygiene);
-  } else {
+  } else if (arcSatiety) {
     lv_arc_set_value(arcSatiety, (int)s.satiety);
     lv_arc_set_value(arcFun,     (int)s.fun);
     lv_arc_set_value(arcHygiene, (int)s.hygiene);
