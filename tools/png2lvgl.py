@@ -276,8 +276,6 @@ WAITING_DIRS = ["egg/wobble_auto"]          # прежнее сгенериро�
 ANIMS = [("egg/rock",        "anim_wobble", False, ("canvas", 12)),  # покачивание с прыжком (tools/make_rock.py)
          ("egg/shy_auto",    "anim_shy",    False, ("canvas", 12)),
          # анимации комнаты (tools/make_room_fx.py): холст 156×156 = весь экран
-         ("bg/fx_vine",      "anim_fx_vine",    False, ("canvas", 0)),
-         ("bg/fx_plant",     "anim_fx_plant",   False, ("canvas", 0)),
          ("bg/fx_steam",     "anim_fx_steam",   False, ("canvas", 0)),
          ("bg/fx_garland",   "anim_fx_garland", False, ("canvas", 0)),
          ("bg/fx_lantern",   "anim_fx_lantern", False, ("canvas", 0)),

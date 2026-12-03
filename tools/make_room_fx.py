@@ -33,6 +33,7 @@ PLANT = (129, 34, 156, 54)      # цветок справа (растёт из �
 GARLAND = (20, 2, 135, 25)
 LANTERN = (27, 26, 44, 45)
 STAR = (133, 55, 153, 72)
+SWAY_LEAVES = False             # качание листьев (вьюн, цветок); если включить — добавить fx_vine/fx_plant в ANIMS png2lvgl
 
 
 def is_green(p):
@@ -147,8 +148,9 @@ def main() -> int:
     pp = [0, 0.5, 1, 0.5, 0, -0.5, -1, -0.5]
     ANCHOR["fx_vine"] = (VINE[0], VINE[1])
     ANCHOR["fx_plant"] = (PLANT[0], PLANT[3] - 1)
-    save_frames("fx_vine", sway(base, VINE, 1.6, True, pp), base)
-    save_frames("fx_plant", sway(base, PLANT, 1.4, False, [x for x in pp[2:] + pp[:2]]), base)
+    if SWAY_LEAVES:                                    # выключено: цветы стоят спокойно
+        save_frames("fx_vine", sway(base, VINE, 1.6, True, pp), base)
+        save_frames("fx_plant", sway(base, PLANT, 1.4, False, [x for x in pp[2:] + pp[:2]]), base)
 
     # --- пар: 2 плавных завитка, волна бежит вверх — пар поднимается; наверху тает. 8 кадров ---
     frames = []

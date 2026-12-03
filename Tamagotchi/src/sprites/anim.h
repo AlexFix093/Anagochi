@@ -14,10 +14,6 @@ extern const Anim anim_wobble;
 #define HAVE_ANIM_WOBBLE 1
 extern const Anim anim_shy;
 #define HAVE_ANIM_SHY 1
-extern const Anim anim_fx_vine;
-#define HAVE_ANIM_FX_VINE 1
-extern const Anim anim_fx_plant;
-#define HAVE_ANIM_FX_PLANT 1
 extern const Anim anim_fx_steam;
 #define HAVE_ANIM_FX_STEAM 1
 extern const Anim anim_fx_garland;
