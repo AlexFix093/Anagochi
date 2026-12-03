@@ -25,7 +25,7 @@ static Pet *pet;
 #define C_HYGIENE  lv_color_hex(0x5BC0EB)
 #define C_EYE      lv_color_hex(0x1E1E2A)
 
-#define PET_Y      (-12)     // центр питомца немного выше центра экрана (место под кнопки снизу)
+#define PET_Y      (-4)      // центр питомца чуть выше центра экрана: яйцо стоит на коврике (art/bg/bg_room)
 
 static lv_obj_t *arcSatiety, *arcFun, *arcHygiene;   // запасной вариант, если нет памяти под пиксельные полоски
 
@@ -829,12 +829,45 @@ static void sound_hold_cb(lv_event_t *e) {
   ui_update(hal_now());
 }
 
+// ---------------- Комната на фоне ----------------
+// Во флеше картинка 156×156 (1 пиксель арта, 48 КБ). При запуске один раз увеличиваем ×3
+// в PSRAM (468×468, ~430 КБ) — дальше это обычная готовая картинка, без масштабирования на лету.
+static void room_init(lv_obj_t *scr) {
+#ifdef HAVE_SPR_BG_ROOM
+  const lv_img_dsc_t &s = spr_bg_room;
+  const int W = s.header.w * 3, H = s.header.h * 3;
+  uint16_t *buf = (uint16_t *)alloc_big((size_t)W * H * 2);
+  if (!buf) return;                     // нет памяти — останется однотонный фон
+  const uint16_t *src = (const uint16_t *)s.data;
+  for (int y = 0; y < H; y++) {
+    const uint16_t *row = src + (y / 3) * s.header.w;
+    uint16_t *d = buf + y * W;
+    for (int x = 0; x < W; x++) d[x] = row[x / 3];
+  }
+  static lv_img_dsc_t dsc;
+  dsc.header.cf = LV_IMG_CF_TRUE_COLOR;
+  dsc.header.always_zero = 0;
+  dsc.header.reserved = 0;
+  dsc.header.w = W;
+  dsc.header.h = H;
+  dsc.data_size = (uint32_t)W * H * 2;
+  dsc.data = (const uint8_t *)buf;
+  lv_obj_t *img = lv_img_create(scr);
+  lv_img_set_src(img, &dsc);
+  lv_obj_set_pos(img, (SCR_H - W) / 2, (SCR_H - H) / 2);   // 468 на экране 466: по 1 точке за край
+  lv_obj_clear_flag(img, LV_OBJ_FLAG_CLICKABLE);
+#else
+  (void)scr;
+#endif
+}
+
 // ---------------- Публичное ----------------
 void ui_init(Pet *p) {
   pet = p;
   lv_obj_t *scr = lv_scr_act();
   lv_obj_set_style_bg_color(scr, lv_color_hex(SCREEN_BG_COLOR), 0);   // фон главного экрана (config.h)
   lv_obj_clear_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+  room_init(scr);                       // комната (art/bg/bg_room.png) — под всем остальным
 
   // Шкалы по верхнему краю: сытость, радость, чистота, энергия
   // Три дуги симметрично относительно верха экрана (270°): по 44° с зазором 4°

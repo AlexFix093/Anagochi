@@ -94,7 +94,10 @@ def convert(png: pathlib.Path, im: Image.Image = None, name: str = None) -> str:
     if im is None:
         im = Image.open(png).convert("RGBA")
     scale = SCALE
-    if png.stem.startswith("ui_btn_"):
+    opaque = png.stem.startswith("bg_")      # фон на весь экран: 1 пиксель арта, без прозрачности, ×3 делает плата
+    if opaque:
+        scale = 1
+    elif png.stem.startswith("ui_btn_"):
         im = fit_icon(im)
         scale = BTN_ICON_SCALE
     elif png.stem.startswith("ui_button_"):
@@ -120,7 +123,7 @@ def convert(png: pathlib.Path, im: Image.Image = None, name: str = None) -> str:
         else:
             a = 255
         c = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
-        data += bytes((c & 0xFF, c >> 8, a))
+        data += bytes((c & 0xFF, c >> 8)) if opaque else bytes((c & 0xFF, c >> 8, a))
 
     name = name or c_name(png)
     rows = []
@@ -135,7 +138,7 @@ static const uint8_t {name}_map[] = {{
 }};
 
 const lv_img_dsc_t {name} = {{
-  {{ LV_IMG_CF_TRUE_COLOR_ALPHA, 0, 0, {w}, {h} }},
+  {{ {"LV_IMG_CF_TRUE_COLOR" if opaque else "LV_IMG_CF_TRUE_COLOR_ALPHA"}, 0, 0, {w}, {h} }},
   sizeof({name}_map),
   {name}_map,
 }};
