@@ -215,7 +215,10 @@ void hal_idle_display_on() {
   screenDark = false;
   gfx->displayOn();
   gfx->setBrightness(AOD_BRIGHTNESS);
-  idleSince = millis();
+#if AOD_OFF_MIN > 0
+  // "Подсмотреть" время: экран снова погаснет через PEEK_SECONDS, а не через AOD_OFF_MIN минут
+  idleSince = millis() - (uint32_t)AOD_OFF_MIN * 60000UL + (uint32_t)PEEK_SECONDS * 1000UL;
+#endif
 }
 
 static void screen_off() {

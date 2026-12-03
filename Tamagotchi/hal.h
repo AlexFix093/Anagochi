@@ -10,7 +10,7 @@ int      hal_battery_percent();      // -1, если батарея не под�
 bool     hal_is_charging();
 bool     hal_usb_power();        // подключено питание по USB (заряжается или уже заряжена)
 void     hal_screen_wake();
-void     hal_idle_display_on();          // в ожидании: если экран погашен совсем — включить тусклым
+void     hal_idle_display_on();          // в ожидании: если экран погашен совсем — включить тусклым на PEEK_SECONDS
 void     hal_set_brightness(uint8_t b);  // яркость экрана напрямую (0..255): одна команда дисплею, без перерисовки
 void     hal_set_idle_cb(void (*cb)(bool idle));
 void     hal_set_keep_awake(bool on);   // true — экран не уходит в режим часов (например, во время игры)
