@@ -267,6 +267,9 @@ extern const uint8_t ui_bars_empty[], ui_bars_full[], ui_bars_label[];
 #   выравнивание "anchor"       — искать точку опоры (низ яйца) на каждом кадре (для нарисованных вручную)
 #   выравнивание ("canvas", P)  — все кадры одного холста = спрайт яйца + запас P со всех сторон;
 #                                 положение берётся из холста, без поиска (кадры из tools/make_wobble.py)
+# Папки с кадрами, которые ещё не подключены: их не конвертируем (иначе каждый кадр стал бы
+# отдельным большим спрайтом в прошивке)
+WAITING_DIRS = ["egg/wobble_new"]
 ANIMS = [("egg/wobble_auto", "anim_wobble", False, ("canvas", 8)),
          ("egg/shy_auto",    "anim_shy",    False, ("canvas", 12))]
 ANIM_REF = "egg/egg_idle_0.png"     # кадр "стоит ровно": к нему привязывается точка опоры
@@ -376,7 +379,7 @@ def main() -> int:
     OUT.mkdir(parents=True, exist_ok=True)
     for old in list(OUT.glob("spr_*.c")) + list(OUT.glob("ui_bars.*")) + list(OUT.glob("anim_*.*")):
         old.unlink()
-    anim_dirs = {(ART / a[0]).resolve() for a in ANIMS}
+    anim_dirs = {(ART / a[0]).resolve() for a in ANIMS} | {(ART / d).resolve() for d in WAITING_DIRS}
     pngs = sorted(p for p in ART.rglob("*.png")
                   if "templates" not in p.parts            # шаблоны не конвертируем
                   and "archive" not in p.parts             # архив не конвертируем
