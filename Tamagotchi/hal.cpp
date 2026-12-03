@@ -295,8 +295,20 @@ static void pwr_key_poll() {
 // Лёгкий сон процессора на SLEEP_TICK_MS: память и экран сохраняются, просыпается от касания
 // (прерывание сенсора, GPIO TP_INT) или по таймеру — проверить тряску, кнопку PWR, обновить часы.
 // Только когда не на зарядке: на USB экономить незачем, а Serial Monitor не отваливается.
+// Подключён ли компьютер по USB: компьютер каждую миллисекунду шлёт плате пакет "начало кадра",
+// и его номер растёт в регистре USB. Это надёжнее, чем спрашивать контроллер питания.
+static uint32_t lastSofMs = 0;
+static bool usb_host_active() {
+  static uint32_t last = 0xFFFF;
+  const uint32_t cur = REG_READ(USB_SERIAL_JTAG_FRAM_NUM_REG) & 0x7FF;
+  if (last != 0xFFFF && cur != last) lastSofMs = millis();
+  last = cur;
+  return lastSofMs && millis() - lastSofMs < 3000;
+}
+
 static void light_sleep_tick() {
   if (touchIrq) return;                             // касание уже ждёт обработки
+  if (usb_host_active()) return;                    // подключён компьютер — не спим, порт COM не пропадает
   if (pmuOk && pmu.isVbusIn()) { usbCached = true; return; }   // кабель уже вставлен — не спим
   // Пока спим, USB не отвечает. Чтобы компьютер не видел "сломанное устройство", на время сна
   // "отключаемся" от USB (снимаем подтяжку линии D+). Вставят кабель — проснёмся, подтяжка вернётся,
@@ -340,7 +352,12 @@ void hal_loop() {
   static uint32_t usbCheck = 0;
   if (millis() - usbCheck >= 1000) {
     usbCheck = millis();
-    const bool usb = pmuOk && pmu.isVbusIn();
+    // "Кабеля нет" верим только после 3 проверок подряд: одиночный сбой чтения не должен усыплять плату
+    static int noVbus = 0;
+    const bool vbus = pmuOk && pmu.isVbusIn();
+    noVbus = vbus ? 0 : noVbus + 1;
+    const bool usb = vbus || noVbus < 3 || usb_host_active();
+    if (usb != usbCached) Serial.printf("[power] USB %s\n", usb ? "connected" : "disconnected — light sleep allowed");
     if (usb && screenDark) {                        // поставили на зарядку, пока экран погашен —
       screenDark = false;                           // включаем экран ожидания (там будет анимация сна)
       gfx->displayOn();
