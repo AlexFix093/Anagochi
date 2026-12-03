@@ -678,6 +678,7 @@ static void dissolve_start() {
 
 static void fx_tick(lv_timer_t *) {        // общий такт эффектов пробуждения, 12 кадров/с
   if (dissolving) return;
+  if (fillMoving || holdK >= 0) hal_no_sleep_for(300);   // пока волна двигается — чип не засыпает
   if (fillMoving) {                          // стекание/подъём к цели
     int top = fillTop + (fillTarget > fillTop ? fillStep : -fillStep);
     if ((fillTarget > fillTop && top >= fillTarget) || (fillTarget < fillTop && top <= fillTarget)) top = fillTarget;
@@ -719,6 +720,7 @@ static void brightness_to(int from, int to, uint32_t ms) {
 
 static void hold_cancel() {             // отпустили раньше времени: вибрация стихает, яркость обратно
   if (!holding) return;
+  hal_no_sleep_for(500);
   holding = false;
   haptics_stop();
   hal_set_brightness(AOD_BRIGHTNESS);
@@ -994,7 +996,10 @@ static void aod_touch_cb(lv_event_t *e) {
 #if WAKE_HOLD_MS > 0
   if (code == LV_EVENT_PRESSING && holding) {
     if (LV_ABS(p.x - pressP.x) >= 25 || LV_ABS(p.y - pressP.y) >= 25) { hold_cancel(); return; }  // это свайп
-    const float k = (float)lv_tick_elaps(pressT) / WAKE_HOLD_MS;
+    // Первые HOLD_DEADZONE_MS ничего не видно — короткий тап просто показывает часы, без волны
+    const uint32_t el = lv_tick_elaps(pressT);
+    if (el < HOLD_DEADZONE_MS) return;
+    const float k = (float)(el - HOLD_DEADZONE_MS) / (WAKE_HOLD_MS - HOLD_DEADZONE_MS);
     if (k >= 1.0f) {                                     // додержал — просыпаемся
       holding = false;
       haptics_stop();

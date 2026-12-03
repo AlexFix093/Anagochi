@@ -211,15 +211,21 @@ void hal_screen_wake() {
 void hal_set_brightness(uint8_t b) { gfx->setBrightness(b); }
 
 void hal_idle_display_on() {
-  if (screenOn || !screenDark) return;
-  screenDark = false;
-  gfx->displayOn();
-  gfx->setBrightness(AOD_BRIGHTNESS);
+  if (screenOn) return;
+  if (screenDark) {
+    screenDark = false;
+    gfx->displayOn();
+    gfx->setBrightness(AOD_BRIGHTNESS);
+  }
 #if AOD_OFF_MIN > 0
-  // "Подсмотреть" время: экран снова погаснет через PEEK_SECONDS, а не через AOD_OFF_MIN минут
-  idleSince = millis() - (uint32_t)AOD_OFF_MIN * 60000UL + (uint32_t)PEEK_SECONDS * 1000UL;
+  // Каждое касание в ожидании: экран погаснет не раньше чем через PEEK_SECONDS
+  const uint32_t peek = millis() - (uint32_t)AOD_OFF_MIN * 60000UL + (uint32_t)PEEK_SECONDS * 1000UL;
+  if ((int32_t)(peek - idleSince) > 0) idleSince = peek;
 #endif
 }
+
+static uint32_t noSleepUntil = 0;
+void hal_no_sleep_for(uint32_t ms) { noSleepUntil = millis() + ms; }
 
 static void screen_off() {
   if (!screenOn) return;
@@ -350,7 +356,8 @@ void hal_loop() {
     }
 #endif
 #if LIGHT_SLEEP
-    if (!screenOn && !keepAwake && !usbCached && !touchDown) light_sleep_tick();   // пока палец на экране — не спим
+    if (!screenOn && !keepAwake && !usbCached && !touchDown && (int32_t)(millis() - noSleepUntil) >= 0)
+      light_sleep_tick();   // пока палец на экране или идёт анимация — не спим   // пока палец на экране — не спим
 #endif
   }
 }
