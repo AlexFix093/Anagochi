@@ -250,6 +250,24 @@ static int expand_anim(const Anim *an, lv_img_dsc_t *out) {
     for (int j = 0; j < i; j++) if (an->frames[j].data == f.data) { same = j; break; }
     if (same >= 0) { out[i] = out[same]; continue; }
     const int W = f.w * 3, H = f.h * 3;
+    if (an->mono) {
+      // Одноцветная: маска 1 бит -> ×3 маска 1 байт (LV_IMG_CF_ALPHA_8BIT), цвет задаёт img_recolor
+      uint8_t *m = (uint8_t *)alloc_big((size_t)W * H);
+      if (!m) return 0;
+      const int stride = (f.w + 7) / 8;
+      for (int y = 0; y < f.h; y++)
+        for (int x = 0; x < f.w; x++) {
+          const uint8_t v = (f.data[y * stride + x / 8] & (0x80 >> (x % 8))) ? 0xFF : 0x00;
+          for (int dy = 0; dy < 3; dy++) memset(m + (size_t)(y * 3 + dy) * W + x * 3, v, 3);
+        }
+      lv_img_dsc_t &d = out[i];
+      d.header.cf = LV_IMG_CF_ALPHA_8BIT;
+      d.header.w = W;
+      d.header.h = H;
+      d.data_size = (uint32_t)W * H;
+      d.data = m;
+      continue;
+    }
     uint8_t *buf = (uint8_t *)alloc_big((size_t)W * H * 3);
     if (!buf) return 0;
     for (int y = 0; y < f.h; y++)
@@ -735,6 +753,10 @@ static void sleep_init() {
 #ifdef HAVE_ANIM_SLEEP
   sleepFrames = (lv_img_dsc_t *)calloc(anim_sleep.count, sizeof(lv_img_dsc_t));
   if (sleepFrames) sleepCount = expand_anim(&anim_sleep, sleepFrames);
+  if (anim_sleep.mono) {                      // одноцветная — красим её цветом из рисунка
+    lv_obj_set_style_img_recolor(sleepImg, lv_color_hex(anim_sleep.color), 0);
+    lv_obj_set_style_img_recolor_opa(sleepImg, LV_OPA_COVER, 0);
+  }
 #endif
 }
 

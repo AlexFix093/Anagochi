@@ -1205,4 +1205,4 @@ static const AnimFrame anim_shy_frames[] = {
   { anim_shy_1, 44, 56, 30, 21 },   // shy_auto_13.png
   { anim_shy_4, 44, 56, 30, 21 },   // shy_auto_14.png
 };
-const Anim anim_shy = { anim_shy_frames, 15 };
+const Anim anim_shy = { anim_shy_frames, 15, 0, 0xFFFFFF };
