@@ -16,6 +16,7 @@
 #include "src/sprites/sprites.h"
 #include "src/sprites/ui_bars.h"
 #include "src/sprites/anim.h"
+#include "src/sprites/room_fx.h"
 
 static Pet *pet;
 
@@ -830,6 +831,121 @@ static void sound_hold_cb(lv_event_t *e) {
 }
 
 // ---------------- Комната на фоне ----------------
+// Оживление комнаты (tools/make_room_fx.py): листья, пар, гирлянда, фонарь, звезда — маленькие
+// готовые кадры поверх фона (непрозрачны только изменившиеся пиксели), и снег за окном — его рисует код.
+// Всё идёт от одного таймера 12 к/с и только пока виден главный экран.
+#define ROOM_FX 1                       // 0 — комната без анимаций
+struct BgLoop {
+  const Anim *an;
+  int every;                            // кадр меняется раз в столько тиков (12 к/с / every)
+  lv_img_dsc_t *frames = nullptr;
+  int count = 0, idx = 0;
+  lv_obj_t *img = nullptr;
+};
+static BgLoop bgLoops[] = {
+#ifdef HAVE_ANIM_FX_VINE
+  { &anim_fx_vine, 2 },                 // 6 к/с
+#endif
+#ifdef HAVE_ANIM_FX_PLANT
+  { &anim_fx_plant, 2 },
+#endif
+#ifdef HAVE_ANIM_FX_STEAM
+  { &anim_fx_steam, 2 },
+#endif
+#ifdef HAVE_ANIM_FX_GARLAND
+  { &anim_fx_garland, 3 },              // 4 к/с
+#endif
+#ifdef HAVE_ANIM_FX_LANTERN
+  { &anim_fx_lantern, 2 },
+#endif
+#ifdef HAVE_ANIM_FX_STAR
+  { &anim_fx_star, 3 },
+#endif
+  { nullptr, 1 },
+};
+
+#define SNOW_N 14
+struct Flake { float x, y, v, ph; };
+static Flake snow[SNOW_N];
+static lv_obj_t *snowObj = nullptr;
+static uint32_t roomTick = 0;
+
+static bool win_glass(int x, int y) {
+  if (x < 0 || y < 0 || x >= ROOM_WIN_W || y >= ROOM_WIN_H) return false;
+  return ROOM_WIN_MASK[y * ROOM_WIN_STRIDE + x / 8] & (0x80 >> (x % 8));
+}
+
+static void snow_draw_cb(lv_event_t *e) {
+  lv_draw_ctx_t *ctx = lv_event_get_draw_ctx(e);
+  lv_area_t o;
+  lv_obj_get_coords(snowObj, &o);
+  lv_draw_rect_dsc_t d;
+  lv_draw_rect_dsc_init(&d);
+  d.bg_color = lv_color_hex(0xF4F8FF);
+  for (int i = 0; i < SNOW_N; i++) {
+    const int x = (int)(snow[i].x + 0.9f * sinf(snow[i].ph + roomTick * 0.25f));
+    const int y = (int)snow[i].y;
+    if (!win_glass(x, y)) continue;      // рама окна и всё вокруг — снежинку не видно
+    d.bg_opa = snow[i].v > 0.6f ? LV_OPA_COVER : LV_OPA_80;   // дальние — медленнее и чуть прозрачнее
+    lv_area_t a = { (lv_coord_t)(o.x1 + x * 3), (lv_coord_t)(o.y1 + y * 3),
+                    (lv_coord_t)(o.x1 + x * 3 + 2), (lv_coord_t)(o.y1 + y * 3 + 2) };
+    lv_draw_rect(ctx, &d, &a);
+  }
+}
+
+static void flake_reset(Flake &f, bool anywhere) {
+  f.x = random(ROOM_WIN_W);
+  f.y = anywhere ? random(ROOM_WIN_H) : -1 - random(6);
+  f.v = 0.35f + random(50) / 100.0f;     // 0.35..0.85 пикселя арта за кадр
+  f.ph = random(628) / 100.0f;
+}
+
+static void room_fx_tick(lv_timer_t *) {
+  if (lv_scr_act() != mainScr) return;   // часы/сон/игра — комнату не видно, не тратим процессор
+  roomTick++;
+  for (BgLoop &l : bgLoops) {
+    if (!l.count || roomTick % l.every) continue;
+    l.idx = (l.idx + 1) % l.count;
+    const AnimFrame &f = l.an->frames[l.idx];
+    lv_img_set_src(l.img, &l.frames[l.idx]);
+    lv_obj_set_pos(l.img, (SCR_H - 468) / 2 + f.ox, (SCR_H - 468) / 2 + f.oy);
+  }
+  if (snowObj) {
+    for (Flake &f : snow) {
+      f.y += f.v;
+      if (f.y >= ROOM_WIN_H) flake_reset(f, false);
+    }
+    lv_obj_invalidate(snowObj);          // только окно (~130×125 точек)
+  }
+}
+
+static void room_fx_init(lv_obj_t *scr) {
+#if ROOM_FX
+  for (BgLoop &l : bgLoops) {
+    if (!l.an) continue;
+    l.frames = (lv_img_dsc_t *)calloc(l.an->count, sizeof(lv_img_dsc_t));
+    if (!l.frames) continue;
+    l.count = expand_anim(l.an, l.frames);
+    if (!l.count) continue;
+    l.img = lv_img_create(scr);
+    lv_obj_clear_flag(l.img, LV_OBJ_FLAG_CLICKABLE);
+    const AnimFrame &f = l.an->frames[0];
+    lv_img_set_src(l.img, &l.frames[0]);
+    lv_obj_set_pos(l.img, (SCR_H - 468) / 2 + f.ox, (SCR_H - 468) / 2 + f.oy);
+  }
+  snowObj = lv_obj_create(scr);
+  lv_obj_remove_style_all(snowObj);
+  lv_obj_clear_flag(snowObj, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_set_size(snowObj, ROOM_WIN_W * 3, ROOM_WIN_H * 3);
+  lv_obj_set_pos(snowObj, (SCR_H - 468) / 2 + ROOM_WIN_X * 3, (SCR_H - 468) / 2 + ROOM_WIN_Y * 3);
+  lv_obj_add_event_cb(snowObj, snow_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
+  for (Flake &f : snow) flake_reset(f, true);
+  lv_timer_create(room_fx_tick, FX_FRAME_MS, NULL);
+#else
+  (void)scr;
+#endif
+}
+
 // Во флеше картинка 156×156 (1 пиксель арта, 48 КБ). При запуске один раз увеличиваем ×3
 // в PSRAM (468×468, ~430 КБ) — дальше это обычная готовая картинка, без масштабирования на лету.
 static void room_init(lv_obj_t *scr) {
@@ -856,6 +972,7 @@ static void room_init(lv_obj_t *scr) {
   lv_img_set_src(img, &dsc);
   lv_obj_set_pos(img, (SCR_H - W) / 2, (SCR_H - H) / 2);   // 468 на экране 466: по 1 точке за край
   lv_obj_clear_flag(img, LV_OBJ_FLAG_CLICKABLE);
+  room_fx_init(scr);
 #else
   (void)scr;
 #endif
