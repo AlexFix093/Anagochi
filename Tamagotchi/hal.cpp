@@ -201,13 +201,23 @@ void hal_screen_wake() {
   if (imuOk) imu.enableAccelerometer(); // датчик движения нужен днём (игра "Прогулка")
 #endif
   gfx->displayOn();
-  gfx->setBrightness(SCREEN_BRIGHTNESS);
+  gfx->setBrightness(0);                 // интерфейс сам плавно проявит экран (ui_set_aod)
   screenOn = true;
   if (idleCb) idleCb(false);
   lv_disp_trig_activity(NULL);
 }
 
 // Бездействие: либо экран "часы" на тусклой яркости, либо полностью гасим
+void hal_set_brightness(uint8_t b) { gfx->setBrightness(b); }
+
+void hal_idle_display_on() {
+  if (screenOn || !screenDark) return;
+  screenDark = false;
+  gfx->displayOn();
+  gfx->setBrightness(AOD_BRIGHTNESS);
+  idleSince = millis();
+}
+
 static void screen_off() {
   if (!screenOn) return;
   screenOn = false;

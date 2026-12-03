@@ -561,6 +561,32 @@ static lv_obj_t *make_image_button(int x, int y, const lv_img_dsc_t *img, Action
 static void sleep_init();
 static void aod_touch_cb(lv_event_t *e);
 
+// ---- плавное пробуждение через яркость экрана ----
+// Яркость меняет сам дисплей по одной короткой команде — ничего не перерисовывается,
+// поэтому это почти бесплатно для процессора (в отличие от полупрозрачного слоя на весь экран).
+static bool holding = false;            // палец держат на экране ожидания
+
+static void anim_brightness(void *, int32_t v) { hal_set_brightness((uint8_t)v); }
+
+static void brightness_to(int from, int to, uint32_t ms) {
+  lv_anim_del(nullptr, anim_brightness);
+  lv_anim_t a;
+  lv_anim_init(&a);
+  lv_anim_set_var(&a, nullptr);
+  lv_anim_set_exec_cb(&a, anim_brightness);
+  lv_anim_set_values(&a, from, to);
+  lv_anim_set_time(&a, ms);
+  lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+  lv_anim_start(&a);
+}
+
+static void hold_cancel() {             // отпустили раньше времени: вибрация стихает, яркость обратно
+  if (!holding) return;
+  holding = false;
+  haptics_stop();
+  hal_set_brightness(AOD_BRIGHTNESS);
+}
+
 // Удержание питомца ~2 с — включить/выключить звук (при включении играет тест-гамма)
 static void sound_hold_cb(lv_event_t *e) {
   static int repeats = 0;
@@ -738,6 +764,8 @@ void ui_init(Pet *p) {
   lv_obj_add_event_cb(aodScr, aod_touch_cb, LV_EVENT_SHORT_CLICKED, NULL);
   lv_obj_add_event_cb(aodScr, aod_touch_cb, LV_EVENT_PRESSED, NULL);
   lv_obj_add_event_cb(aodScr, aod_touch_cb, LV_EVENT_PRESSING, NULL);
+  lv_obj_add_event_cb(aodScr, aod_touch_cb, LV_EVENT_RELEASED, NULL);
+  lv_obj_add_event_cb(aodScr, aod_touch_cb, LV_EVENT_PRESS_LOST, NULL);
 
   lv_timer_create(blink_cb, 3000, NULL);
   start_idle_bounce();
@@ -804,18 +832,33 @@ static void aod_touch_cb(lv_event_t *e) {
     }
     return;
   }
-  // Разбудить — удержанием пальца WAKE_HOLD_MS почти на месте (свайп не считается)
+  // Разбудить — удержанием пальца WAKE_HOLD_MS почти на месте (свайп не считается).
+  // Пока держишь: вибрация нарастает от слабой к сильной, экран разгорается ярче.
   static uint32_t pressT = 0;
   static lv_point_t pressP;
   lv_point_t p;
   lv_indev_get_point(lv_indev_get_act(), &p);
   const lv_event_code_t code = lv_event_get_code(e);
-  if (code == LV_EVENT_PRESSED) { pressT = lv_tick_get(); pressP = p; return; }
-  if (lv_tick_elaps(lastGesture) < 400) return;          // только что был свайп
+  if (code == LV_EVENT_PRESSED) {
+    pressT = lv_tick_get(); pressP = p; holding = true;
+    hal_idle_display_on();                               // экран был погашен — покажем нарастание
+    return;
+  }
+  if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) { hold_cancel(); return; }
+  if (lv_tick_elaps(lastGesture) < 400) { hold_cancel(); return; }   // только что был свайп
 #if WAKE_HOLD_MS > 0
-  if (code == LV_EVENT_PRESSING && lv_tick_elaps(pressT) >= WAKE_HOLD_MS &&
-      LV_ABS(p.x - pressP.x) < 25 && LV_ABS(p.y - pressP.y) < 25)
-    hal_screen_wake();
+  if (code == LV_EVENT_PRESSING && holding) {
+    if (LV_ABS(p.x - pressP.x) >= 25 || LV_ABS(p.y - pressP.y) >= 25) { hold_cancel(); return; }  // это свайп
+    const float k = (float)lv_tick_elaps(pressT) / WAKE_HOLD_MS;
+    if (k >= 1.0f) {                                     // додержал — просыпаемся
+      holding = false;
+      haptics_stop();
+      hal_screen_wake();
+      return;
+    }
+    haptics_level(0.15f + 0.85f * k);                    // жжж — сильнее, сильнее…
+    hal_set_brightness((uint8_t)(AOD_BRIGHTNESS + (255 - AOD_BRIGHTNESS) * k * k));   // разгорается
+  }
 #else
   if (code == LV_EVENT_SHORT_CLICKED) hal_screen_wake();
 #endif
@@ -846,8 +889,11 @@ void ui_set_aod(bool on) {
     lv_scr_load(aodScr);
   } else {
     aod_mode(false);
+    holding = false;
+    haptics_stop();
     lv_scr_load(mainScr);
     haptics_play(HAP_WAKE);
+    brightness_to(0, SCREEN_BRIGHTNESS, 450);  // экран с яйцом плавно проявляется из темноты
   }
 }
 
