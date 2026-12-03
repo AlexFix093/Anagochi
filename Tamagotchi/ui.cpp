@@ -572,8 +572,12 @@ static void anim_brightness(void *, int32_t v) { hal_set_brightness((uint8_t)v);
 // Сплошной белый без прозрачности: на каждом шаге перерисовывается только полоска между
 // старой и новой границей — это доли миллисекунды, а не перерисовка всего экрана.
 #define SCR_H 466
+#define WAVE_A     6                    // высота волны, точек (2 пикселя арта)
+#define WAVE_LEN   120.0f               // длина волны, точек
+#define WAVE_STEP  3                    // ширина "ступеньки" волны — 1 пиксель арта
 static lv_obj_t *fillObj = nullptr;
-static int fillTop = SCR_H;             // верхняя граница белого (SCR_H — белого нет, 0 — весь экран)
+static int   fillTop = SCR_H;           // средняя линия края белого (SCR_H — белого нет, 0 — весь экран)
+static float wavePhase = 0;             // сдвиг волны — меняется таймером, волна бежит вбок
 
 static void fill_draw_cb(lv_event_t *e) {
   if (fillTop >= SCR_H) return;
@@ -582,17 +586,38 @@ static void fill_draw_cb(lv_event_t *e) {
   lv_draw_rect_dsc_init(&d);
   d.bg_color = lv_color_white();
   d.bg_opa = LV_OPA_COVER;
-  lv_area_t a = { 0, (lv_coord_t)fillTop, SCR_H - 1, SCR_H - 1 };
+  // Ниже волны — сплошной белый
+  lv_area_t a = { 0, (lv_coord_t)(fillTop + WAVE_A), SCR_H - 1, SCR_H - 1 };
   lv_draw_rect(ctx, &d, &a);
+  // Сама волна — столбики по WAVE_STEP точек (пиксельная "ступенька"). Рисуются только те,
+  // что попадают в перерисовываемую полоску, остальное LVGL отсекает сразу.
+  for (int x = 0; x < SCR_H; x += WAVE_STEP) {
+    float y = fillTop + WAVE_A * sinf((x / WAVE_LEN) * 2 * 3.14159f + wavePhase);
+    int yy = ((int)y / WAVE_STEP) * WAVE_STEP;
+    if (yy >= fillTop + WAVE_A) continue;
+    lv_area_t c = { (lv_coord_t)x, (lv_coord_t)yy, (lv_coord_t)(x + WAVE_STEP - 1), (lv_coord_t)(fillTop + WAVE_A) };
+    lv_draw_rect(ctx, &d, &c);
+  }
+}
+
+static void invalidate_rows(int y0, int y1) {
+  lv_area_t a = { 0, (lv_coord_t)LV_MAX(0, y0), SCR_H - 1, (lv_coord_t)LV_MIN(SCR_H - 1, y1) };
+  if (a.y1 >= a.y2) return;
+  lv_obj_invalidate_area(fillObj, &a);       // перерисовать только эту полоску
 }
 
 static void set_fill(int top) {
   if (top < 0) top = 0;
   if (top > SCR_H) top = SCR_H;
   if (top == fillTop) return;
-  lv_area_t a = { 0, (lv_coord_t)LV_MIN(top, fillTop), SCR_H - 1, (lv_coord_t)LV_MAX(top, fillTop) };
+  invalidate_rows(LV_MIN(top, fillTop) - WAVE_A - WAVE_STEP, LV_MAX(top, fillTop) + WAVE_A + WAVE_STEP);
   fillTop = top;
-  lv_obj_invalidate_area(fillObj, &a);       // перерисовать только полоску
+}
+
+static void wave_tick(lv_timer_t *) {      // волна бежит, пока край белого на экране
+  if (fillTop <= -WAVE_A || fillTop >= SCR_H) return;
+  wavePhase += 0.35f;
+  invalidate_rows(fillTop - WAVE_A - WAVE_STEP, fillTop + WAVE_A + WAVE_STEP);
 }
 
 static void anim_fill(void *, int32_t v) { set_fill(v); }
@@ -814,6 +839,7 @@ void ui_init(Pet *p) {
   lv_obj_set_size(fillObj, SCR_H, SCR_H);
   lv_obj_clear_flag(fillObj, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_add_event_cb(fillObj, fill_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
+  lv_timer_create(wave_tick, 40, NULL);
 
   lv_timer_create(blink_cb, 3000, NULL);
   start_idle_bounce();
