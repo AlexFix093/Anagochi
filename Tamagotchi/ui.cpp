@@ -579,13 +579,36 @@ static lv_obj_t *fillObj = nullptr;
 static int   fillTop = SCR_H;           // средняя линия края белого (SCR_H — белого нет, 0 — весь экран)
 static float wavePhase = 0;             // сдвиг волны — меняется таймером, волна бежит вбок
 
+static void anim_fill(void *, int32_t v);
+
+// ---- рассыпание белого на пиксельные квадратики (после пробуждения) ----
+#define DIS_BLOCK  27                   // размер квадратика, точек (9 пикселей арта)
+#define DIS_N      ((SCR_H + DIS_BLOCK - 1) / DIS_BLOCK)   // 18 × 18 квадратиков
+#define DIS_MS     480                  // за сколько рассыпается весь экран
+static bool     dissolving = false;
+static uint8_t  disAlive[DIS_N * DIS_N];          // 1 — квадратик ещё белый
+static uint16_t disOrder[DIS_N * DIS_N];          // случайный порядок исчезновения
+static int      disNext = 0;
+static lv_timer_t *disTimer = nullptr;
+
 static void fill_draw_cb(lv_event_t *e) {
-  if (fillTop >= SCR_H) return;
   lv_draw_ctx_t *ctx = lv_event_get_draw_ctx(e);
   lv_draw_rect_dsc_t d;
   lv_draw_rect_dsc_init(&d);
   d.bg_color = lv_color_white();
   d.bg_opa = LV_OPA_COVER;
+  if (dissolving) {                     // рисуем только оставшиеся квадратики в перерисовываемой области
+    const lv_area_t *clip = ctx->clip_area;
+    for (int by = clip->y1 / DIS_BLOCK; by <= clip->y2 / DIS_BLOCK && by < DIS_N; by++)
+      for (int bx = clip->x1 / DIS_BLOCK; bx <= clip->x2 / DIS_BLOCK && bx < DIS_N; bx++)
+        if (disAlive[by * DIS_N + bx]) {
+          lv_area_t c = { (lv_coord_t)(bx * DIS_BLOCK), (lv_coord_t)(by * DIS_BLOCK),
+                          (lv_coord_t)(bx * DIS_BLOCK + DIS_BLOCK - 1), (lv_coord_t)(by * DIS_BLOCK + DIS_BLOCK - 1) };
+          lv_draw_rect(ctx, &d, &c);
+        }
+    return;
+  }
+  if (fillTop >= SCR_H) return;
   // Ниже волны — сплошной белый
   lv_area_t a = { 0, (lv_coord_t)(fillTop + WAVE_A), SCR_H - 1, SCR_H - 1 };
   lv_draw_rect(ctx, &d, &a);
@@ -614,8 +637,43 @@ static void set_fill(int top) {
   fillTop = top;
 }
 
+static void dissolve_tick(lv_timer_t *t) {
+  const int total = DIS_N * DIS_N;
+  const int perTick = total * 40 / DIS_MS + 1;
+  for (int k = 0; k < perTick && disNext < total; k++) {
+    const int i = disOrder[disNext++];
+    disAlive[i] = 0;
+    const int bx = i % DIS_N, by = i / DIS_N;
+    lv_area_t a = { (lv_coord_t)(bx * DIS_BLOCK), (lv_coord_t)(by * DIS_BLOCK),
+                    (lv_coord_t)(bx * DIS_BLOCK + DIS_BLOCK - 1), (lv_coord_t)(by * DIS_BLOCK + DIS_BLOCK - 1) };
+    lv_obj_invalidate_area(fillObj, &a);     // перерисовать только этот квадратик
+  }
+  if (disNext >= total) {                    // всё рассыпалось
+    dissolving = false;
+    fillTop = SCR_H;
+    lv_timer_del(t);
+    disTimer = nullptr;
+  }
+}
+
+static void dissolve_start() {
+  lv_anim_del(nullptr, anim_fill);
+  const int total = DIS_N * DIS_N;
+  for (int i = 0; i < total; i++) { disAlive[i] = 1; disOrder[i] = i; }
+  for (int i = total - 1; i > 0; i--) {      // перемешать порядок
+    const int j = random(i + 1);
+    const uint16_t t = disOrder[i]; disOrder[i] = disOrder[j]; disOrder[j] = t;
+  }
+  disNext = 0;
+  dissolving = true;
+  fillTop = 0;
+  lv_obj_invalidate(fillObj);
+  if (disTimer) lv_timer_del(disTimer);
+  disTimer = lv_timer_create(dissolve_tick, 40, NULL);
+}
+
 static void wave_tick(lv_timer_t *) {      // волна бежит, пока край белого на экране
-  if (fillTop <= -WAVE_A || fillTop >= SCR_H) return;
+  if (dissolving || fillTop <= -WAVE_A || fillTop >= SCR_H) return;
   wavePhase += 0.35f;
   invalidate_rows(fillTop - WAVE_A - WAVE_STEP, fillTop + WAVE_A + WAVE_STEP);
 }
@@ -970,9 +1028,9 @@ void ui_set_aod(bool on) {
     haptics_stop();
     lv_scr_load(mainScr);
     haptics_play(HAP_WAKE);
-    if (fillTop < SCR_H) {                     // разбудили удержанием: белый уходит вниз, под ним яйцо
+    if (fillTop < SCR_H) {                     // разбудили удержанием: белый рассыпается на квадратики
       hal_set_brightness(SCREEN_BRIGHTNESS);
-      fill_to(SCR_H, 450);
+      dissolve_start();
     } else {
       brightness_to(0, SCREEN_BRIGHTNESS, 450);  // разбудили кнопкой: проявление из темноты
     }
