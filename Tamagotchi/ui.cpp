@@ -25,7 +25,7 @@ static Pet *pet;
 #define C_HYGIENE  lv_color_hex(0x5BC0EB)
 #define C_EYE      lv_color_hex(0x1E1E2A)
 
-#define PET_Y      (-30)     // центр питомца чуть выше центра экрана
+#define PET_Y      (-12)     // центр питомца немного выше центра экрана (место под кнопки снизу)
 
 static lv_obj_t *arcSatiety, *arcFun, *arcHygiene;   // запасной вариант, если нет памяти под пиксельные полоски
 
