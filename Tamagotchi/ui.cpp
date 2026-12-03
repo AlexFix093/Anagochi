@@ -568,6 +568,47 @@ static bool holding = false;            // палец держат на экра
 
 static void anim_brightness(void *, int32_t v) { hal_set_brightness((uint8_t)v); }
 
+// Белая заливка снизу вверх (удержание) и "стекание" вниз (открывает экран с яйцом).
+// Сплошной белый без прозрачности: на каждом шаге перерисовывается только полоска между
+// старой и новой границей — это доли миллисекунды, а не перерисовка всего экрана.
+#define SCR_H 466
+static lv_obj_t *fillObj = nullptr;
+static int fillTop = SCR_H;             // верхняя граница белого (SCR_H — белого нет, 0 — весь экран)
+
+static void fill_draw_cb(lv_event_t *e) {
+  if (fillTop >= SCR_H) return;
+  lv_draw_ctx_t *ctx = lv_event_get_draw_ctx(e);
+  lv_draw_rect_dsc_t d;
+  lv_draw_rect_dsc_init(&d);
+  d.bg_color = lv_color_white();
+  d.bg_opa = LV_OPA_COVER;
+  lv_area_t a = { 0, (lv_coord_t)fillTop, SCR_H - 1, SCR_H - 1 };
+  lv_draw_rect(ctx, &d, &a);
+}
+
+static void set_fill(int top) {
+  if (top < 0) top = 0;
+  if (top > SCR_H) top = SCR_H;
+  if (top == fillTop) return;
+  lv_area_t a = { 0, (lv_coord_t)LV_MIN(top, fillTop), SCR_H - 1, (lv_coord_t)LV_MAX(top, fillTop) };
+  fillTop = top;
+  lv_obj_invalidate_area(fillObj, &a);       // перерисовать только полоску
+}
+
+static void anim_fill(void *, int32_t v) { set_fill(v); }
+
+static void fill_to(int to, uint32_t ms) {
+  lv_anim_del(nullptr, anim_fill);
+  lv_anim_t a;
+  lv_anim_init(&a);
+  lv_anim_set_var(&a, nullptr);
+  lv_anim_set_exec_cb(&a, anim_fill);
+  lv_anim_set_values(&a, fillTop, to);
+  lv_anim_set_time(&a, ms);
+  lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+  lv_anim_start(&a);
+}
+
 static void brightness_to(int from, int to, uint32_t ms) {
   lv_anim_del(nullptr, anim_brightness);
   lv_anim_t a;
@@ -585,6 +626,7 @@ static void hold_cancel() {             // отпустили раньше вр�
   holding = false;
   haptics_stop();
   hal_set_brightness(AOD_BRIGHTNESS);
+  fill_to(SCR_H, 200);                  // белый быстро стекает обратно
 }
 
 // Удержание питомца ~2 с — включить/выключить звук (при включении играет тест-гамма)
@@ -766,6 +808,12 @@ void ui_init(Pet *p) {
   lv_obj_add_event_cb(aodScr, aod_touch_cb, LV_EVENT_PRESSING, NULL);
   lv_obj_add_event_cb(aodScr, aod_touch_cb, LV_EVENT_RELEASED, NULL);
   lv_obj_add_event_cb(aodScr, aod_touch_cb, LV_EVENT_PRESS_LOST, NULL);
+  // Слой белой заливки — поверх всех экранов, нажатия пропускает, сам ничего не закрашивает
+  fillObj = lv_obj_create(lv_layer_top());
+  lv_obj_remove_style_all(fillObj);
+  lv_obj_set_size(fillObj, SCR_H, SCR_H);
+  lv_obj_clear_flag(fillObj, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_event_cb(fillObj, fill_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
 
   lv_timer_create(blink_cb, 3000, NULL);
   start_idle_bounce();
@@ -833,7 +881,7 @@ static void aod_touch_cb(lv_event_t *e) {
     return;
   }
   // Разбудить — удержанием пальца WAKE_HOLD_MS почти на месте (свайп не считается).
-  // Пока держишь: вибрация нарастает от слабой к сильной, экран разгорается ярче.
+  // Пока держишь: вибрация нарастает от слабой к сильной, экран заливается белым снизу вверх.
   static uint32_t pressT = 0;
   static lv_point_t pressP;
   lv_point_t p;
@@ -853,11 +901,14 @@ static void aod_touch_cb(lv_event_t *e) {
     if (k >= 1.0f) {                                     // додержал — просыпаемся
       holding = false;
       haptics_stop();
+      lv_anim_del(nullptr, anim_fill);
+      set_fill(0);                                       // экран полностью белый
       hal_screen_wake();
       return;
     }
     haptics_level(0.15f + 0.85f * k);                    // жжж — сильнее, сильнее…
-    hal_set_brightness((uint8_t)(AOD_BRIGHTNESS + (255 - AOD_BRIGHTNESS) * k * k));   // разгорается
+    hal_set_brightness((uint8_t)(AOD_BRIGHTNESS + (255 - AOD_BRIGHTNESS) * k));   // ярче
+    set_fill((int)(SCR_H * (1.0f - k)));                 // белый поднимается снизу вверх
   }
 #else
   if (code == LV_EVENT_SHORT_CLICKED) hal_screen_wake();
@@ -893,7 +944,12 @@ void ui_set_aod(bool on) {
     haptics_stop();
     lv_scr_load(mainScr);
     haptics_play(HAP_WAKE);
-    brightness_to(0, SCREEN_BRIGHTNESS, 450);  // экран с яйцом плавно проявляется из темноты
+    if (fillTop < SCR_H) {                     // разбудили удержанием: белый уходит вниз, под ним яйцо
+      hal_set_brightness(SCREEN_BRIGHTNESS);
+      fill_to(SCR_H, 450);
+    } else {
+      brightness_to(0, SCREEN_BRIGHTNESS, 450);  // разбудили кнопкой: проявление из темноты
+    }
   }
 }
 
