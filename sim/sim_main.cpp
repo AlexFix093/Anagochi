@@ -66,6 +66,7 @@ bool haptics_ok() { return false; }
 void haptics_level(float) {}
 void haptics_stop() {}
 void hal_idle_display_on() {}
+void hal_no_sleep_for(uint32_t) {}
 void hal_set_brightness(uint8_t) {}
 void audio_init() {}
 void audio_play(Sfx) {}
