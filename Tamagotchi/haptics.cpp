@@ -73,7 +73,7 @@ void haptics_init() {
 #else
   wr(REG_FEEDBACK, (uint8_t)(fb & 0x7F));   // ERM (моторчик с грузиком)
   wr(REG_CONTROL3, (uint8_t)(c3 | 0x20));   // ERM в открытом цикле — без калибровки
-  wr(REG_LIBRARY, 1);                       // библиотека A для ERM
+  wr(REG_LIBRARY, 5);                       // библиотека A для ERM
 #endif
   Serial.printf("[haptics] DRV2605 OK (id %d, %s)\n", (st >> 5) & 7, HAPTICS_MOTOR_LRA ? "LRA" : "ERM");
   haptics_play(HAP_TICK);                   // короткий "тик" при старте — значит, всё подключено

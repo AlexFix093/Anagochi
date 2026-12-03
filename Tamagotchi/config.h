@@ -34,7 +34,7 @@ static const char *const LOVE_NOTES[] = {
 #define HAPTICS_SCL           18       // IO18 на разъёме
 
 // --- Звук ---
-#define SOUND_VOLUME          100      // громкость 0..100 (100 = максимум без искажений)
+#define SOUND_VOLUME          60      // громкость 0..100 (100 = максимум без искажений)
 #define SOUND_BRIGHT          40       // тембр 0..100: 0 = мягкий, 100 = звонкий 8-бит (громче на слух)
 
 // --- Экран ---
