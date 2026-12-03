@@ -866,7 +866,11 @@ void ui_update(uint32_t now) {
 
   if (aodOn) {
     aod_update(now);
-    if (sleepMode && !hal_usb_power()) aod_mode(false);   // сняли с зарядки — часы
+    static bool lastUsb = false;
+    const bool usb = hal_usb_power();
+    if (sleepMode && !usb) aod_mode(false);              // сняли с зарядки — часы
+    if (!sleepMode && usb && !lastUsb) aod_mode(true);   // поставили на зарядку — сон
+    lastUsb = usb;
   }
 
   PetStage st = pet->stage(now);
