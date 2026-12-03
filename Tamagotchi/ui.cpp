@@ -223,7 +223,8 @@ static bool shyPlaying = false;         // пока играет — новые 
 // ---- покадровые анимации яйца (art/egg/wobble_auto, art/egg/shy_auto) ----
 // Кадры хранятся в исходном размере; при запуске один раз увеличиваются ×3 в PSRAM
 // (одинаковые кадры — один раз). Во время игры просто переключаются готовые картинки.
-#define WOBBLE_FPS 12
+#define WOBBLE_EVERY_MS 10000   // как часто яйцо покачивается
+#define WOBBLE_FPS 24      // 19 кадров (с промежуточными) — та же длительность, вдвое плавнее
 #define SHY_FPS    24      // 30 кадров ≈ 1.25 с (если поставить 12 — то же, но вдвое медленнее)
 
 struct Player {
@@ -349,7 +350,7 @@ static void egg_shy(int touchX) {
 
 
 static void wobble_timer_cb(lv_timer_t *t) {
-  lv_timer_set_period(t, 15000 + random(5000));        // раз в 15–20 секунд
+  lv_timer_set_period(t, WOBBLE_EVERY_MS);             // раз в 10 секунд
   if (curStage == STAGE_EGG && !pet->state().sleeping && !wobbling) {
     if (wobCount) wobble_play();                       // нарисованная анимация (art/egg/wobble); без кадров — не качается
   }
@@ -860,7 +861,7 @@ void ui_init(Pet *p) {
   lv_img_set_antialias(eggImg, false);                 // при повороте пиксели остаются чёткими
   lv_obj_add_flag(body, LV_OBJ_FLAG_OVERFLOW_VISIBLE); // качаясь, яйцо выходит за рамку тела
   lv_img_set_pivot(eggImg, spr_egg_idle_0.header.w / 2, spr_egg_idle_0.header.h - 1);   // качается от низа
-  lv_timer_create(wobble_timer_cb, 15000, NULL);
+  lv_timer_create(wobble_timer_cb, WOBBLE_EVERY_MS, NULL);
 #ifdef HAVE_ANIM_WOBBLE
   if (player_init(wobP, &anim_wobble, WOBBLE_FPS, nullptr)) wobCount = wobP.count;
 #endif
