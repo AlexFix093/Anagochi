@@ -13,6 +13,8 @@
 #include <math.h>
 #include <esp_sleep.h>
 #include <driver/gpio.h>
+#include <soc/soc.h>
+#include <soc/usb_serial_jtag_reg.h>   // отключение USB на время лёгкого сна
 
 // ---------------- Дисплей ----------------
 static Arduino_DataBus *bus = new Arduino_ESP32QSPI(
@@ -295,6 +297,12 @@ static void pwr_key_poll() {
 // Только когда не на зарядке: на USB экономить незачем, а Serial Monitor не отваливается.
 static void light_sleep_tick() {
   if (touchIrq) return;                             // касание уже ждёт обработки
+  if (pmuOk && pmu.isVbusIn()) { usbCached = true; return; }   // кабель уже вставлен — не спим
+  // Пока спим, USB не отвечает. Чтобы компьютер не видел "сломанное устройство", на время сна
+  // "отключаемся" от USB (снимаем подтяжку линии D+). Вставят кабель — проснёмся, подтяжка вернётся,
+  // и Windows спокойно подключит плату.
+  SET_PERI_REG_MASK(USB_SERIAL_JTAG_CONF0_REG, USB_SERIAL_JTAG_PAD_PULL_OVERRIDE);
+  CLEAR_PERI_REG_MASK(USB_SERIAL_JTAG_CONF0_REG, USB_SERIAL_JTAG_DP_PULLUP);
   gpio_wakeup_enable((gpio_num_t)TP_INT, GPIO_INTR_LOW_LEVEL);
   esp_sleep_enable_gpio_wakeup();
   esp_sleep_enable_timer_wakeup((uint64_t)SLEEP_TICK_MS * 1000ULL);
@@ -302,6 +310,7 @@ static void light_sleep_tick() {
   esp_light_sleep_start();
   const int64_t slept = esp_timer_get_time() - t0;
   gpio_wakeup_disable((gpio_num_t)TP_INT);
+  CLEAR_PERI_REG_MASK(USB_SERIAL_JTAG_CONF0_REG, USB_SERIAL_JTAG_PAD_PULL_OVERRIDE);   // USB снова как обычно
   attachInterrupt(TP_INT, touch_isr, FALLING);      // вернуть обычное прерывание по фронту
   lv_tick_inc((uint32_t)(slept / 1000));            // таймер LVGL во сне стоял — догоняем
   if (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_GPIO) touchIrq = true;
