@@ -597,7 +597,7 @@ static lv_timer_t *disTimer = nullptr;
 
 // ---- "открывающийся глаз": в белом из центра растёт круглое окно с пиксельным краем ----
 #define IRIS_PX     9                   // ступенька края круга, точек (3 пикселя арта)
-#define IRIS_FRAMES 7                   // кадров при 12 к/с (~0.6 с)
+#define IRIS_FRAMES 14                  // кадров при 12 к/с (~1.2 с)
 #define IRIS_RMAX   250                 // радиус, при котором белого на круглом экране не остаётся
 #define IRIS_GROUP  36                  // перерисовка полосами по 36 строк: ≤ 26 маленьких областей за кадр
 #define SCR_C       (SCR_H / 2)
@@ -741,9 +741,10 @@ static void iris_invalidate(int r0, int r1) {
 
 static void iris_tick(lv_timer_t *t) {
   irisFrame++;
-  if (irisFrame >= IRIS_FRAMES) {          // окно открылось на весь экран
-    irisR = -1;                            // белое осталось только в углах — их на круглом экране не видно,
-    fillTop = SCR_H;                       // поэтому отдельно не перерисовываем
+  if (irisFrame > IRIS_FRAMES) {           // окно открылось на весь экран
+    irisR = -1;
+    fillTop = SCR_H;
+    lv_obj_invalidate(fillObj);            // подчистить последние белые точки по краю (на вид ничего не меняется)
     lv_timer_del(t);
     irisTimer = nullptr;
     return;
