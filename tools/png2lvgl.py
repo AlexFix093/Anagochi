@@ -412,7 +412,8 @@ def make_anim(folder: pathlib.Path, name: str, reverse: bool, align="anchor"):
 # ---------------- Окно состояния (art/ui/ui_popup_empty.png + ui_popup_full.png) ----------------
 # Основа — "пустая" картинка. Ячейки — связные островки пикселей, где "полная" отличается от "пустой";
 # островки делятся на полоски по высоте (сверху вниз), внутри полоски — слева направо.
-POPUP_CLOSE = (71, 3, 90, 22)      # где крестик (пиксели арта): x0, y0, x1, y1
+POPUP_CLOSE = (104, 6, 128, 31)    # где крестик (пиксели арта): x0, y0, x1, y1
+POPUP_SCALE = 2                    # окно увеличивается ×2 (на экране ~260×200)
 
 
 def _c_rgba(im, scale):
@@ -460,7 +461,7 @@ def make_popup():
     per = max(len(b) for b in bars)
     parts = ["// Сгенерировано tools/png2lvgl.py из art/ui/ui_popup_*.png — не редактировать вручную",
              '#include "ui_popup.h"', ""]
-    w, h, data = _c_rgba(e, SCALE)
+    w, h, data = _c_rgba(e, POPUP_SCALE)
     parts.append("static const uint8_t base_map[] = {" + ",".join(str(x) for x in data) + "};")
     parts.append(f"const lv_img_dsc_t ui_popup_base = {{ {{ LV_IMG_CF_TRUE_COLOR_ALPHA, 0, 0, {w}, {h} }}, sizeof(base_map), base_map }};")
     entries = []
@@ -472,9 +473,9 @@ def make_popup():
             cp = cell.load()
             for x, y in c:
                 cp[x - x0, y - y0] = fp[x, y]
-            cw, chh, cd = _c_rgba(cell, SCALE)
+            cw, chh, cd = _c_rgba(cell, POPUP_SCALE)
             parts.append(f"static const uint8_t cell_{bi}_{ci}_map[] = {{" + ",".join(str(x) for x in cd) + "};")
-            entries.append(f"  {{ {{ {{ LV_IMG_CF_TRUE_COLOR_ALPHA, 0, 0, {cw}, {chh} }}, sizeof(cell_{bi}_{ci}_map), cell_{bi}_{ci}_map }}, {x0 * SCALE}, {y0 * SCALE} }},")
+            entries.append(f"  {{ {{ {{ LV_IMG_CF_TRUE_COLOR_ALPHA, 0, 0, {cw}, {chh} }}, sizeof(cell_{bi}_{ci}_map), cell_{bi}_{ci}_map }}, {x0 * POPUP_SCALE}, {y0 * POPUP_SCALE} }},")
     parts.append("const PopupCell ui_popup_cells[] = {")
     parts += entries
     parts.append("};")
@@ -492,10 +493,10 @@ extern const PopupCell ui_popup_cells[];
 #define HAVE_UI_POPUP 1
 #define POPUP_BARS {len(bars)}
 #define POPUP_CELLS {per}
-#define POPUP_CLOSE_X {cx0 * SCALE}
-#define POPUP_CLOSE_Y {cy0 * SCALE}
-#define POPUP_CLOSE_W {(cx1 - cx0) * SCALE}
-#define POPUP_CLOSE_H {(cy1 - cy0) * SCALE}
+#define POPUP_CLOSE_X {cx0 * POPUP_SCALE}
+#define POPUP_CLOSE_Y {cy0 * POPUP_SCALE}
+#define POPUP_CLOSE_W {(cx1 - cx0) * POPUP_SCALE}
+#define POPUP_CLOSE_H {(cy1 - cy0) * POPUP_SCALE}
 #ifdef __cplusplus
 }}
 #endif

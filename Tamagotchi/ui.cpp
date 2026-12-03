@@ -971,7 +971,7 @@ static void room_init(lv_obj_t *scr) {
 
 // ---------------- Окно состояния (долгое нажатие на питомца) ----------------
 // Картинка art/ui/ui_popup_empty.png, ячейки — из ui_popup_full.png (tools/png2lvgl.py).
-// Появляется "пиксельно", 12 к/с: выезжает снизу с подскоком, потом ячейки заполняются по одной.
+// Появляется 24 к/с: выезжает снизу с подскоком, потом ячейки заполняются по одной.
 // Закрывается только крестиком: пока окно открыто, остальной экран не нажимается.
 #define TOP_BARS 0                      // 1 — вернуть полоски по верху экрана
 static lv_obj_t *popLayer = nullptr, *popBox = nullptr;
@@ -983,9 +983,13 @@ static int popShown = 0;                // сколько уже показан�
 static int popStep = -1;                // кадр анимации (-1 — не идёт)
 static bool popClosing = false;
 static lv_timer_t *popTimer = nullptr;
-static const int16_t POP_IN[]  = { 270, 120, -24, 9, 0 };   // сдвиг вниз от места, точек (кратно 3)
-static const int16_t POP_OUT[] = { -12, 36, 141, 270 };
-#define POP_Y (-6)                      // окно чуть выше центра
+// Сдвиг вниз от места, точек (кратно 3 — пиксели арта не "плывут"); один шаг — 1/24 секунды
+static const int16_t POP_IN[]  = { 330, 255, 186, 123, 69, 24, -9, -24, -21, -9, 3, 6, 3, 0 };
+static const int16_t POP_OUT[] = { -6, -12, -9, 6, 36, 84, 150, 231, 330 };
+#define POP_FRAME_MS 42                 // 24 кадра в секунду
+#define POP_CELL_EVERY 2                // ячейки загораются 12 раз в секунду
+#define POP_X ((466 - (int)ui_popup_base.header.w) / 2)      // по центру
+#define POP_Y (227 - (int)ui_popup_base.header.h / 2)        // чуть выше середины экрана
 
 
 static int pop_cells(float v) { return v <= 0 ? 0 : LV_MIN(5, (int)ceilf(v / 20.0f - 0.001f)); }   // 1..20 → 1, 81..100 → 5
@@ -1010,17 +1014,17 @@ static void popup_tick(lv_timer_t *t) {
       lv_timer_del(t); popTimer = nullptr; popStep = -1;
       return;
     }
-    lv_obj_align(popBox, LV_ALIGN_CENTER, 0, POP_Y + POP_OUT[popStep]);
+    lv_obj_set_pos(popBox, POP_X, POP_Y + POP_OUT[popStep]);
     return;
   }
   const int nIn = sizeof(POP_IN) / sizeof(POP_IN[0]);
   if (popStep < nIn) {                  // выезжает с подскоком
-    lv_obj_align(popBox, LV_ALIGN_CENTER, 0, POP_Y + POP_IN[popStep]);
+    lv_obj_set_pos(popBox, POP_X, POP_Y + POP_IN[popStep]);
     return;
   }
   // приземлилось — ячейки загораются по одной
   if (popShown < LV_MAX(popWant[0], popWant[1])) {
-    popup_cells_show(++popShown);
+    if ((popStep - nIn) % POP_CELL_EVERY == 0) popup_cells_show(++popShown);
     return;
   }
   lv_timer_del(t); popTimer = nullptr; popStep = -1;
@@ -1030,7 +1034,7 @@ static void popup_start(bool closing) {
   popClosing = closing;
   popStep = -1;
   if (popTimer) lv_timer_del(popTimer);
-  popTimer = lv_timer_create(popup_tick, FX_FRAME_MS, NULL);
+  popTimer = lv_timer_create(popup_tick, POP_FRAME_MS, NULL);
   popup_tick(popTimer);
 }
 
@@ -1041,6 +1045,7 @@ static void popup_open() {
   popWant[1] = pop_cells(s.fun);
   popShown = 0;
   popup_cells_show(0);
+  lv_obj_move_foreground(popLayer);     // поверх всех значков, кнопок и надписей
   lv_obj_clear_flag(popLayer, LV_OBJ_FLAG_HIDDEN);
   haptics_play(HAP_TICK);
   popup_start(false);
@@ -1076,7 +1081,7 @@ static void popup_init(lv_obj_t *scr) {
   popBox = lv_img_create(popLayer);
   lv_img_set_src(popBox, &ui_popup_base);
   lv_obj_set_size(popBox, ui_popup_base.header.w, ui_popup_base.header.h);   // ровно по картинке, иначе она повторится по краю
-  lv_obj_align(popBox, LV_ALIGN_CENTER, 0, POP_Y);
+  lv_obj_set_pos(popBox, POP_X, POP_Y);
   for (int b = 0; b < POPUP_BARS && b < 2; b++)
     for (int c = 0; c < POPUP_CELLS; c++) {
       const PopupCell &pc = ui_popup_cells[b * POPUP_CELLS + c];

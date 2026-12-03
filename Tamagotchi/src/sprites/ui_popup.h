@@ -10,10 +10,10 @@ extern const PopupCell ui_popup_cells[];
 #define HAVE_UI_POPUP 1
 #define POPUP_BARS 2
 #define POPUP_CELLS 5
-#define POPUP_CLOSE_X 213
-#define POPUP_CLOSE_Y 9
-#define POPUP_CLOSE_W 57
-#define POPUP_CLOSE_H 57
+#define POPUP_CLOSE_X 208
+#define POPUP_CLOSE_Y 12
+#define POPUP_CLOSE_W 48
+#define POPUP_CLOSE_H 50
 #ifdef __cplusplus
 }
 #endif
