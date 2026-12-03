@@ -8,6 +8,7 @@
 //            A — режим ожидания (часы)  — включается и сам через 30 с без мыши
 //            1 / 2 / 3 — минус 20% сытости / радости / чистоты,  0 — всё на 100%
 //            J / U — в игре "Прогулка": +1 / +10 шагов
+//            C — поставить на зарядку / снять (в ожидании на зарядке — анимация сна, свайп — часы)
 //            K — "потрясти" (будит из режима часов; клик мышью там не работает, как на плате)
 // =====================================================================
 #ifndef UNICODE
@@ -43,7 +44,8 @@ uint32_t hal_now() {
 }
 int  hal_battery_percent() { return 87; }
 bool hal_is_charging() { return false; }
-bool hal_usb_power() { return false; }
+static bool usbPower = false;
+bool hal_usb_power() { return usbPower; }
 static void (*idleCb)(bool) = nullptr;
 static bool idle = false;
 static DWORD lastInput = 0;
@@ -149,7 +151,7 @@ static void restart_pet() {
 
 static void update_title() {
   wchar_t t[200];
-  swprintf(t, 200, L"Anagochi Preview   |   время +%d ч   |   H +1ч  D +1день  W +1нед  S сон  A часы  K потрясти  1/2/3 −20%  0 всё 100%  J/U шаги  R сброс",
+  swprintf(t, 200, L"Anagochi Preview   |   время +%d ч   |   H +1ч  D +1день  W +1нед  S сон  A часы  K потрясти  1/2/3 −20%  0 всё 100%  J/U шаги  C зарядка  R сброс",
            (int)(timeOffset / 3600));
   SetWindowTextW(hwnd, t);
 }
@@ -172,12 +174,7 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_LBUTTONDOWN:
       mouseDown = true; SetCapture(h);
-      if (idle) {
-        swallow = true;                  // в режиме часов касание не будит (SHAKE_TO_WAKE)
-        if (!SHAKE_TO_WAKE || TOUCH_WAKE) hal_screen_wake();
-      } else {
-        lastInput = GetTickCount();
-      }
+      if (!idle) lastInput = GetTickCount();   // в ожидании касание обрабатывает экран (тап/свайп)
       /* fallthrough */
     case WM_MOUSEMOVE:   mouseX = (short)LOWORD(lp); mouseY = (short)HIWORD(lp); return 0;
     case WM_LBUTTONUP:   mouseDown = false; swallow = false; ReleaseCapture(); return 0;
@@ -191,6 +188,7 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (wp == 'A') { if (idle) hal_screen_wake(); else go_idle(); return 0; }
       if (wp == 'K') { hal_screen_wake(); return 0; }   // тряска
       if (wp == 'J') { steps_game_debug_add(1); return 0; }    // шаг в игре "Прогулка"
+      if (wp == 'C') { usbPower = !usbPower; return 0; }      // поставить на зарядку / снять
       if (wp == 'U') { steps_game_debug_add(10); return 0; }   // 10 шагов
       if (wp >= '1' && wp <= '3') { pet.debugAdd(wp - '1', -20); ui_update(hal_now()); }
       if (wp == '0') { for (int i = 0; i < 3; i++) pet.debugAdd(i, 100); ui_update(hal_now()); }

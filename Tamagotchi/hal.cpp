@@ -72,18 +72,8 @@ static void touch_read_cb(lv_indev_drv_t *, lv_indev_data_t *data) {
   data->point.x = lx;
   data->point.y = ly;
 
-  if (!screenOn) {
-    // Режим ожидания. С датчиком движения касания игнорируем — будит тряска (или кнопка PWR).
-    // Если датчика нет — будит касание, иначе экран было бы не вернуть.
-    if (SHAKE_TO_WAKE && imuOk && !TOUCH_WAKE) {
-      wasPressed = false;
-      return;
-    }
-    if (pressed) {
-      hal_screen_wake();
-      swallowTouch = true;
-    }
-  }
+  // В режиме ожидания касания передаются экрану ожидания: там тап будит (если TOUCH_WAKE),
+  // а свайп переключает "сон / часы". Будить тут же, в драйвере, больше не нужно.
   if (swallowTouch) {
     if (!pressed) swallowTouch = false;  // ждём, пока палец уберут
     wasPressed = pressed;

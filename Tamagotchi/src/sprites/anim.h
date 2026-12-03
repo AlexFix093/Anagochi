@@ -12,6 +12,8 @@ extern const Anim anim_wobble;
 #define HAVE_ANIM_WOBBLE 1
 extern const Anim anim_shy;
 #define HAVE_ANIM_SHY 1
+extern const Anim anim_sleep;
+#define HAVE_ANIM_SLEEP 1
 #ifdef __cplusplus
 }
 #endif

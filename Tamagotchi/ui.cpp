@@ -96,7 +96,8 @@ static void bars_update(float a, float b, float c) {
   bars_render();
 }
 static lv_obj_t *lblBubble, *lblZzz, *lblBattery;
-static lv_obj_t *mainScr, *aodScr, *aodBox, *aodTime, *aodDate, *aodHint;   // экран "часы" в режиме ожидания
+static lv_obj_t *mainScr, *aodScr, *aodBox, *aodTime, *aodDate, *aodHint;
+static lv_obj_t *sleepBox, *sleepImg;     // анимация сна на зарядке (art/sleep)   // экран "часы" в режиме ожидания
 static bool aodOn = false;
 static lv_obj_t *body, *eyeL, *eyeR, *mouth, *cheekL, *cheekR;
 static lv_obj_t *eggImg;   // спрайт яйца (art/egg)
@@ -241,18 +242,16 @@ static void egg_show_idle() {
   lv_img_set_pivot(eggImg, spr_egg_idle_0.header.w / 2, spr_egg_idle_0.header.h - 1);
 }
 
-static bool player_init(Player &p, const Anim *an, int fps, void (*done)()) {
-  p.an = an; p.fps = fps; p.done = done;
-  p.frames = (lv_img_dsc_t *)calloc(an->count, sizeof(lv_img_dsc_t));
-  if (!p.frames) return false;
+// Увеличить все кадры анимации ×3 (одинаковые — один раз). Возвращает число готовых кадров.
+static int expand_anim(const Anim *an, lv_img_dsc_t *out) {
   for (int i = 0; i < an->count; i++) {
     const AnimFrame &f = an->frames[i];
     int same = -1;                                     // такой же кадр уже увеличен?
     for (int j = 0; j < i; j++) if (an->frames[j].data == f.data) { same = j; break; }
-    if (same >= 0) { p.frames[i] = p.frames[same]; p.count = i + 1; continue; }
+    if (same >= 0) { out[i] = out[same]; continue; }
     const int W = f.w * 3, H = f.h * 3;
     uint8_t *buf = (uint8_t *)alloc_big((size_t)W * H * 3);
-    if (!buf) { p.count = 0; return false; }
+    if (!buf) return 0;
     for (int y = 0; y < f.h; y++)
       for (int x = 0; x < f.w; x++) {
         const uint8_t *px = f.data + (y * f.w + x) * 3;
@@ -261,15 +260,22 @@ static bool player_init(Player &p, const Anim *an, int fps, void (*done)()) {
           for (int dx = 0; dx < 3; dx++, o += 3) { o[0] = px[0]; o[1] = px[1]; o[2] = px[2]; }
         }
       }
-    lv_img_dsc_t &d = p.frames[i];
+    lv_img_dsc_t &d = out[i];
     d.header.cf = LV_IMG_CF_TRUE_COLOR_ALPHA;
     d.header.w = W;
     d.header.h = H;
     d.data_size = (uint32_t)W * H * 3;
     d.data = buf;
-    p.count = i + 1;
   }
-  return true;
+  return an->count;
+}
+
+static bool player_init(Player &p, const Anim *an, int fps, void (*done)()) {
+  p.an = an; p.fps = fps; p.done = done;
+  p.frames = (lv_img_dsc_t *)calloc(an->count, sizeof(lv_img_dsc_t));
+  if (!p.frames) return false;
+  p.count = expand_anim(an, p.frames);
+  return p.count > 0;
 }
 
 static void player_stop() {
@@ -534,6 +540,9 @@ static lv_obj_t *make_image_button(int x, int y, const lv_img_dsc_t *img, Action
   return b;
 }
 
+static void sleep_init();
+static void aod_touch_cb(lv_event_t *e);
+
 // Удержание питомца ~2 с — включить/выключить звук (при включении играет тест-гамма)
 static void sound_hold_cb(lv_event_t *e) {
   static int repeats = 0;
@@ -688,14 +697,90 @@ void ui_init(Pet *p) {
 #if SHAKE_TO_WAKE
   aodHint = lv_label_create(aodBox);
   lv_label_set_text(aodHint, TOUCH_WAKE ? "tap or shake to wake" : "shake to wake");
+  // (на зарядке вместо часов — анимация сна; свайп переключает)
   lv_obj_set_style_text_font(aodHint, &lv_font_montserrat_14, 0);
   lv_obj_set_style_text_color(aodHint, lv_color_hex(0x5A5A6A), 0);
   lv_obj_set_style_pad_top(aodHint, 12, 0);
 #endif
 
+  // Сон на зарядке: кадры 96×96 арта (288×288 точек) по центру
+  sleepBox = lv_obj_create(aodScr);
+  lv_obj_remove_style_all(sleepBox);
+  lv_obj_set_size(sleepBox, 96 * 3, 96 * 3);
+  lv_obj_center(sleepBox);
+  lv_obj_clear_flag(sleepBox, LV_OBJ_FLAG_CLICKABLE);
+  sleepImg = lv_img_create(sleepBox);
+  lv_obj_clear_flag(sleepImg, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_flag(sleepBox, LV_OBJ_FLAG_HIDDEN);
+  sleep_init();
+  // Экран ожидания: свайп — "сон / часы", тап — разбудить (если разрешено TOUCH_WAKE)
+  lv_obj_clear_flag(aodScr, LV_OBJ_FLAG_GESTURE_BUBBLE);   // жест ловит сам экран (иначе "всплывает" в никуда)
+  lv_obj_add_event_cb(aodScr, aod_touch_cb, LV_EVENT_GESTURE, NULL);
+  lv_obj_add_event_cb(aodScr, aod_touch_cb, LV_EVENT_SHORT_CLICKED, NULL);
+
   lv_timer_create(blink_cb, 3000, NULL);
   start_idle_bounce();
   ui_update(hal_now());
+}
+
+// ---- сон на зарядке ----
+#define SLEEP_FPS 6
+static lv_img_dsc_t *sleepFrames = nullptr;
+static int  sleepCount = 0, sleepPos = 0;       // позиция в цикле 1..N..1 (вперёд, потом назад)
+static lv_timer_t *sleepTimer = nullptr;
+static bool sleepMode = false;                  // в режиме ожидания: true — сон, false — часы
+static uint32_t lastGesture = 0;          // когда был последний свайп (мс)
+
+static void sleep_init() {
+#ifdef HAVE_ANIM_SLEEP
+  sleepFrames = (lv_img_dsc_t *)calloc(anim_sleep.count, sizeof(lv_img_dsc_t));
+  if (sleepFrames) sleepCount = expand_anim(&anim_sleep, sleepFrames);
+#endif
+}
+
+static void sleep_show(int i) {
+#ifdef HAVE_ANIM_SLEEP
+  const AnimFrame &f = anim_sleep.frames[i];
+  lv_img_set_src(sleepImg, &sleepFrames[i]);
+  lv_obj_set_pos(sleepImg, f.ox, f.oy);       // положение внутри холста 96×96 (×3)
+#endif
+}
+
+static void sleep_tick(lv_timer_t *) {
+  if (!sleepCount) return;
+  // 0,1,…,N-1, N-2,…,1, снова 0 — вперёд и сразу назад
+  const int cycle = sleepCount > 1 ? 2 * sleepCount - 2 : 1;
+  sleepPos = (sleepPos + 1) % cycle;
+  sleep_show(sleepPos < sleepCount ? sleepPos : cycle - sleepPos);
+}
+
+static void aod_mode(bool sleep) {
+  sleepMode = sleep && sleepCount > 0;
+  if (sleepMode) {
+    lv_obj_add_flag(aodBox, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(sleepBox, LV_OBJ_FLAG_HIDDEN);
+    sleepPos = 0;
+    sleep_show(0);
+    if (!sleepTimer) sleepTimer = lv_timer_create(sleep_tick, 1000 / SLEEP_FPS, NULL);
+  } else {
+    if (sleepTimer) { lv_timer_del(sleepTimer); sleepTimer = nullptr; }
+    lv_obj_add_flag(sleepBox, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(aodBox, LV_OBJ_FLAG_HIDDEN);
+  }
+}
+
+static void aod_touch_cb(lv_event_t *e) {
+  if (lv_event_get_code(e) == LV_EVENT_GESTURE) {
+    lv_dir_t d = lv_indev_get_gesture_dir(lv_indev_get_act());
+    // LVGL может прислать жест несколько раз за один свайп — учитываем первый
+    if ((d == LV_DIR_LEFT || d == LV_DIR_RIGHT) && lv_tick_elaps(lastGesture) > 500) {
+      lastGesture = lv_tick_get();
+      aod_mode(!sleepMode && sleepCount > 0);    // сон <-> часы
+    }
+    return;
+  }
+  // Тап: разбудить (если разрешено касанием). Свайп только что был — это не тап.
+  if (TOUCH_WAKE && lv_tick_elaps(lastGesture) > 400) hal_screen_wake();
 }
 
 static void aod_update(uint32_t now) {
@@ -711,6 +796,7 @@ static void aod_update(uint32_t now) {
   lv_label_set_text_fmt(aodDate, "%s, %d %s", WD[tmv.tm_wday], tmv.tm_mday, MO[tmv.tm_mon]);
   // Каждую минуту чуть сдвигаем часы, чтобы AMOLED не "выгорал" от неподвижной картинки
   lv_obj_align(aodBox, LV_ALIGN_CENTER, (int)random(-14, 15), (int)random(-14, 15));
+  lv_obj_align(sleepBox, LV_ALIGN_CENTER, (int)random(-12, 13), (int)random(-12, 13));   // и картинку сна
 }
 
 void ui_set_aod(bool on) {
@@ -718,8 +804,10 @@ void ui_set_aod(bool on) {
   aodOn = on;
   if (on) {
     aod_update(hal_now());
+    aod_mode(hal_usb_power());                 // на зарядке — спит, иначе часы
     lv_scr_load(aodScr);
   } else {
+    aod_mode(false);
     lv_scr_load(mainScr);
     haptics_play(HAP_WAKE);
   }
@@ -754,7 +842,10 @@ void ui_update(uint32_t now) {
     lv_arc_set_value(arcHygiene, (int)s.hygiene);
   }
 
-  if (aodOn) aod_update(now);
+  if (aodOn) {
+    aod_update(now);
+    if (sleepMode && !hal_usb_power()) aod_mode(false);   // сняли с зарядки — часы
+  }
 
   PetStage st = pet->stage(now);
   if (st != curStage) {
