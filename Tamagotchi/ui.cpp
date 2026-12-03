@@ -198,13 +198,10 @@ static void blink_cb(lv_timer_t *t) {
   }
 }
 
-// ---------------- Покачивание и щёчки яйца ----------------
-// Яйцо — неподвижный спрайт. Покачивание и стеснение — поворот картинки вокруг нижней точки.
-// Щёчки (egg_shy) — вторая картинка точно поверх яйца; её прозрачность = румянец.
+// ---------------- Покачивание и стеснение яйца ----------------
+// Яйцо — неподвижный спрайт. Покачивание и стеснение — готовые кадры (см. "покадровые анимации" ниже),
+// без поворотов кодом.
 static bool wobbling = false;
-static int  wobbleAmp = 0;      // амплитуда в десятых долях градуса
-static lv_obj_t *shyImg = nullptr;
-static float blushNow = 0;
 
 static void *alloc_big(size_t n) {
 #ifdef ARDUINO
@@ -214,54 +211,29 @@ static void *alloc_big(size_t n) {
 #endif
 }
 
-static void set_egg_angle(int16_t a) {
-  lv_img_set_angle(eggImg, a);
-  if (shyImg) lv_img_set_angle(shyImg, a);
-}
 
-static void set_blush(float t) {
-  if (!shyImg || fabsf(t - blushNow) < 0.02f) return;
-  blushNow = t;
-  if (t <= 0.02f) { lv_obj_add_flag(shyImg, LV_OBJ_FLAG_HIDDEN); return; }
-  lv_obj_set_style_img_opa(shyImg, (lv_opa_t)(t * 255), 0);
-  lv_obj_clear_flag(shyImg, LV_OBJ_FLAG_HIDDEN);
-}
 
 // ---- стеснение от касания (~2.2 с): отклоняется от пальца, дрожит, краснеет ----
-static int shyDir = 1;                  // +1 — наклон вправо (палец слева), -1 — влево
 static bool shyPlaying = false;         // пока играет — новые касания яйца игнорируются
 
-static float ramp(float t, float a, float b) {          // 0 до a, плавно 0..1 между a и b, 1 после
-  if (t <= a) return 0;
-  if (t >= b) return 1;
-  float x = (t - a) / (b - a);
-  return x * x * (3 - 2 * x);
-}
 
-static void shy_exec(void *, int32_t ms) {
-  const float t = (float)ms;
-  // наклон от пальца: 8°, держит, плавно возвращается; во время удержания мелко дрожит
-  float lean = ramp(t, 0, 260) * (1.0f - ramp(t, 1500, 2050));
-  float tremble = (t > 260 && t < 1400) ? 12.0f * sinf(t * 2 * 3.14159f / 70.0f) : 0;
-  set_egg_angle((int16_t)(shyDir * (80.0f * lean) + tremble));
-  // щёчки: проявляются за 0.3 с, держатся, гаснут к концу
-  set_blush(ramp(t, 0, 300) * (1.0f - ramp(t, 1500, 2150)));
-}
 
-static void shy_ready(lv_anim_t *) {
-  shyPlaying = false;
-  set_egg_angle(0);
-  set_blush(0);
-  wobbling = false;
-}
 
-// ---- покачивание кадрами (art/egg/wobble) ----
-// Кадры хранятся в исходном размере; при запуске один раз увеличиваются ×3 в PSRAM.
-// Во время игры анимации просто переключаются готовые картинки — процессору почти ничего не стоит.
+// ---- покадровые анимации яйца (art/egg/wobble_auto, art/egg/shy_auto) ----
+// Кадры хранятся в исходном размере; при запуске один раз увеличиваются ×3 в PSRAM
+// (одинаковые кадры — один раз). Во время игры просто переключаются готовые картинки.
 #define WOBBLE_FPS 15
-static lv_img_dsc_t *wobFrames = nullptr;
-static int  wobCount = 0, wobIdx = -1;
-static lv_timer_t *wobTimer = nullptr;
+#define SHY_FPS    12
+
+struct Player {
+  const Anim *an = nullptr;
+  lv_img_dsc_t *frames = nullptr;   // по одному на кадр анимации (указывают на общие буферы)
+  int count = 0, idx = -1, fps = 12;
+  lv_timer_t *timer = nullptr;
+  void (*done)() = nullptr;
+};
+static Player wobP, shyP;
+static Player *playing = nullptr;
 
 static void egg_show_idle() {
   lv_img_set_src(eggImg, &spr_egg_idle_0);
@@ -269,109 +241,88 @@ static void egg_show_idle() {
   lv_img_set_pivot(eggImg, spr_egg_idle_0.header.w / 2, spr_egg_idle_0.header.h - 1);
 }
 
-static bool wobble_frames_init() {
-#ifdef HAVE_ANIM_WOBBLE
-  const Anim &an = anim_wobble;
-  wobFrames = (lv_img_dsc_t *)calloc(an.count, sizeof(lv_img_dsc_t));
-  if (!wobFrames) return false;
-  for (int i = 0; i < an.count; i++) {
-    const AnimFrame &f = an.frames[i];
+static bool player_init(Player &p, const Anim *an, int fps, void (*done)()) {
+  p.an = an; p.fps = fps; p.done = done;
+  p.frames = (lv_img_dsc_t *)calloc(an->count, sizeof(lv_img_dsc_t));
+  if (!p.frames) return false;
+  for (int i = 0; i < an->count; i++) {
+    const AnimFrame &f = an->frames[i];
+    int same = -1;                                     // такой же кадр уже увеличен?
+    for (int j = 0; j < i; j++) if (an->frames[j].data == f.data) { same = j; break; }
+    if (same >= 0) { p.frames[i] = p.frames[same]; p.count = i + 1; continue; }
     const int W = f.w * 3, H = f.h * 3;
     uint8_t *buf = (uint8_t *)alloc_big((size_t)W * H * 3);
-    if (!buf) { wobCount = 0; return false; }
+    if (!buf) { p.count = 0; return false; }
     for (int y = 0; y < f.h; y++)
       for (int x = 0; x < f.w; x++) {
-        const uint8_t *p = f.data + (y * f.w + x) * 3;
+        const uint8_t *px = f.data + (y * f.w + x) * 3;
         for (int dy = 0; dy < 3; dy++) {
           uint8_t *o = buf + ((size_t)(y * 3 + dy) * W + x * 3) * 3;
-          for (int dx = 0; dx < 3; dx++, o += 3) { o[0] = p[0]; o[1] = p[1]; o[2] = p[2]; }
+          for (int dx = 0; dx < 3; dx++, o += 3) { o[0] = px[0]; o[1] = px[1]; o[2] = px[2]; }
         }
       }
-    lv_img_dsc_t &d = wobFrames[i];
+    lv_img_dsc_t &d = p.frames[i];
     d.header.cf = LV_IMG_CF_TRUE_COLOR_ALPHA;
     d.header.w = W;
     d.header.h = H;
     d.data_size = (uint32_t)W * H * 3;
     d.data = buf;
-    wobCount = i + 1;
+    p.count = i + 1;
   }
   return true;
-#else
-  return false;
-#endif
 }
 
-static void wobble_stop() {
-  if (wobTimer) { lv_timer_del(wobTimer); wobTimer = nullptr; }
-  if (wobIdx >= 0) { wobIdx = -1; egg_show_idle(); }
+static void player_stop() {
+  if (!playing) return;
+  Player *p = playing;
+  playing = nullptr;
+  if (p->timer) { lv_timer_del(p->timer); p->timer = nullptr; }
+  p->idx = -1;
+  egg_show_idle();
   wobbling = false;
+  if (p->done) p->done();
 }
 
-static void wobble_tick(lv_timer_t *) {
-#ifdef HAVE_ANIM_WOBBLE
-  if (++wobIdx >= wobCount) { wobble_stop(); return; }
-  const AnimFrame &f = anim_wobble.frames[wobIdx];
-  lv_img_set_src(eggImg, &wobFrames[wobIdx]);
+static void player_tick(lv_timer_t *t) {
+  Player *p = playing;
+  if (!p) return;
+  if (++p->idx >= p->count) { player_stop(); return; }
+  const AnimFrame &f = p->an->frames[p->idx];
+  lv_img_set_src(eggImg, &p->frames[p->idx]);
   // Положение — от левого верхнего угла обычного яйца (тело яйца ровно его размера), без округлений
   lv_obj_set_align(eggImg, LV_ALIGN_TOP_LEFT);
   lv_obj_set_pos(eggImg, f.ox, f.oy);
-#endif
 }
 
-static void wobble_play() {
-  if (!wobCount || curStage != STAGE_EGG) return;
-  wobble_stop();
+static void player_play(Player &p) {
+  if (!p.count || curStage != STAGE_EGG) return;
+  player_stop();
+  playing = &p;
   wobbling = true;
-  wobIdx = -1;
-  wobble_tick(nullptr);
-  wobTimer = lv_timer_create(wobble_tick, 1000 / WOBBLE_FPS, NULL);
+  p.idx = -1;
+  player_tick(nullptr);
+  p.timer = lv_timer_create(player_tick, 1000 / p.fps, NULL);
+}
+
+static int wobCount = 0;                               // для проверки "есть ли кадры покачивания"
+static void wobble_play() { player_play(wobP); }
+static const char *pendingNote = nullptr;            // записка, которую покажем после прыжка
+static void say(const char *text);
+static void shy_done() {
+  shyPlaying = false;
+  if (pendingNote) { say(pendingNote); pendingNote = nullptr; }
 }
 
 static void egg_shy(int touchX) {
   if (curStage != STAGE_EGG) return;
-  wobble_stop();                                       // покачивание кадрами прерываем
-  egg_show_idle();
-  lv_area_t a;
-  lv_obj_get_coords(eggImg, &a);
-  shyDir = (touchX < (a.x1 + a.x2) / 2) ? 1 : -1;      // отклоняется в сторону от пальца
-  wobbling = true;                                     // случайное покачивание не мешает
-  shyPlaying = true;
-  lv_anim_del(eggImg, NULL);
-  lv_anim_t an;
-  lv_anim_init(&an);
-  lv_anim_set_var(&an, eggImg);
-  lv_anim_set_exec_cb(&an, shy_exec);
-  lv_anim_set_values(&an, 0, 2200);
-  lv_anim_set_time(&an, 2200);
-  lv_anim_set_ready_cb(&an, shy_ready);
-  lv_anim_start(&an);
+  (void)touchX;
+  shyPlaying = true;                                   // пока играет — новые касания игнорируются
+  if (shyP.count) { player_play(shyP); return; }       // нарисованная реакция: смущается и подпрыгивает
+  shyPlaying = false;
 }
 
-static void wobble_exec(void *, int32_t v) {          // v: 0..1000 — прогресс
-  float t = v / 1000.0f;
-  float a = wobbleAmp * sinf(t * 2.5f * 2 * 3.14159f) * (1.0f - t);
-  set_egg_angle((int16_t)a);
-}
 
-static void wobble_ready(lv_anim_t *) {
-  set_egg_angle(0);
-  wobbling = false;
-}
 
-static void egg_wobble(bool strong) {
-  if (curStage != STAGE_EGG) return;
-  wobbling = true;
-  wobbleAmp = strong ? 120 : 70;                         // 12° от касания, 7° само по себе
-  lv_anim_del(eggImg, wobble_exec);
-  lv_anim_t a;
-  lv_anim_init(&a);
-  lv_anim_set_var(&a, eggImg);
-  lv_anim_set_exec_cb(&a, wobble_exec);
-  lv_anim_set_values(&a, 0, 1000);
-  lv_anim_set_time(&a, strong ? 1100 : 1300);
-  lv_anim_set_ready_cb(&a, wobble_ready);
-  lv_anim_start(&a);
-}
 
 static void wobble_timer_cb(lv_timer_t *t) {
   lv_timer_set_period(t, 15000 + random(5000));        // раз в 15–20 секунд
@@ -500,18 +451,20 @@ static void pet_tap_cb(lv_event_t *) {
     lv_point_t p = { 0, 0 };
     lv_indev_t *in = lv_indev_get_act();
     if (in) lv_indev_get_point(in, &p);
-    egg_shy(p.x);                       // стесняется: ёжится, отклоняется, краснеет
+    egg_shy(p.x);                       // смущается и подпрыгивает (кадры art/egg/shy_auto)
   } else {
     jump();
   }
-  // Каждое 5-е поглаживание — записка из config.h
+  // Каждое 5-е поглаживание — записка из config.h. У яйца облачко появляется после прыжка
+  // (во время прыжка оно закрывало бы верх яйца), у остальных — сразу.
   if (pet->state().pets % 5 == 0) {
     const size_t n = sizeof(LOVE_NOTES) / sizeof(LOVE_NOTES[0]);
-    say(LOVE_NOTES[random((long)n)]);
+    const char *note = LOVE_NOTES[random((long)n)];
+    if (egg && shyPlaying) pendingNote = note; else say(note);
     audio_play(SFX_LOVE);
     haptics_play(HAP_LOVE);
   } else {
-    say("<3");
+    if (!(egg && shyPlaying)) say("<3");
     audio_play(SFX_TAP);
     haptics_play(HAP_PET);
   }
@@ -625,18 +578,15 @@ void ui_init(Pet *p) {
   lv_img_set_antialias(eggImg, false);                 // при повороте пиксели остаются чёткими
   lv_obj_add_flag(body, LV_OBJ_FLAG_OVERFLOW_VISIBLE); // качаясь, яйцо выходит за рамку тела
   lv_img_set_pivot(eggImg, spr_egg_idle_0.header.w / 2, spr_egg_idle_0.header.h - 1);   // качается от низа
-  // Щёчки — вторая картинка точно поверх яйца, видна только при стеснении
-  shyImg = lv_img_create(body);
-  lv_img_set_src(shyImg, &spr_egg_shy);
-  lv_obj_align(shyImg, LV_ALIGN_BOTTOM_MID, 0, 0);
-  lv_img_set_antialias(shyImg, false);
-  lv_img_set_pivot(shyImg, spr_egg_shy.header.w / 2, spr_egg_shy.header.h - 1);
-  lv_obj_add_flag(shyImg, LV_OBJ_FLAG_HIDDEN);
-  lv_obj_clear_flag(shyImg, LV_OBJ_FLAG_CLICKABLE);
   lv_timer_create(wobble_timer_cb, 15000, NULL);
-  wobble_frames_init();
+#ifdef HAVE_ANIM_WOBBLE
+  if (player_init(wobP, &anim_wobble, WOBBLE_FPS, nullptr)) wobCount = wobP.count;
+#endif
+#ifdef HAVE_ANIM_SHY
+  player_init(shyP, &anim_shy, SHY_FPS, shy_done);
+#endif
 #ifdef ARDUINO
-  Serial.printf("[ui] wobble: %d drawn frames\n", wobCount);
+  Serial.printf("[ui] frames: wobble %d, shy %d\n", wobP.count, shyP.count);
 #endif
 
   eyeL   = make_circle(body, 18, 26, C_EYE);

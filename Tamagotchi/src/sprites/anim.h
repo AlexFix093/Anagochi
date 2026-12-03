@@ -10,6 +10,8 @@ typedef struct { const uint8_t *data; int w, h, ox, oy; } AnimFrame;
 typedef struct { const AnimFrame *frames; int count; } Anim;
 extern const Anim anim_wobble;
 #define HAVE_ANIM_WOBBLE 1
+extern const Anim anim_shy;
+#define HAVE_ANIM_SHY 1
 #ifdef __cplusplus
 }
 #endif

@@ -267,7 +267,8 @@ extern const uint8_t ui_bars_empty[], ui_bars_full[], ui_bars_label[];
 #   выравнивание "anchor"       — искать точку опоры (низ яйца) на каждом кадре (для нарисованных вручную)
 #   выравнивание ("canvas", P)  — все кадры одного холста = спрайт яйца + запас P со всех сторон;
 #                                 положение берётся из холста, без поиска (кадры из tools/make_wobble.py)
-ANIMS = [("egg/wobble_auto", "anim_wobble", False, ("canvas", 8))]
+ANIMS = [("egg/wobble_auto", "anim_wobble", False, ("canvas", 8)),
+         ("egg/shy_auto",    "anim_shy",    False, ("canvas", 12))]
 ANIM_REF = "egg/egg_idle_0.png"     # кадр "стоит ровно": к нему привязывается точка опоры
 
 
@@ -353,16 +354,21 @@ def make_anim(folder: pathlib.Path, name: str, reverse: bool, align="anchor"):
 
     parts = [f"// Сгенерировано tools/png2lvgl.py из art/{folder.relative_to(ART).as_posix()}/ — не редактировать вручную",
              "#include \"anim.h\"", ""]
+    # Одинаковые кадры храним один раз (на плате они тоже увеличиваются один раз)
+    uniq = {}
     for i, (_, w, h, ox, oy, data) in enumerate(frames):
-        parts.append(arr(f"{name}_{i}", data))
+        key = (w, h, bytes(data))
+        if key not in uniq:
+            uniq[key] = f"{name}_{len(uniq)}"
+            parts.append(arr(uniq[key], data))
     parts.append(f"static const AnimFrame {name}_frames[] = {{")
-    for i, (fname, w, h, ox, oy, _) in enumerate(frames):
-        parts.append(f"  {{ {name}_{i}, {w}, {h}, {ox}, {oy} }},   // {fname}")
+    for fname, w, h, ox, oy, data in frames:
+        parts.append(f"  {{ {uniq[(w, h, bytes(data))]}, {w}, {h}, {ox}, {oy} }},   // {fname}")
     parts.append("};")
     parts.append(f"const Anim {name} = {{ {name}_frames, {len(frames)} }};")
     (OUT / f"{name}.c").write_text("\n".join(parts) + "\n", encoding="utf-8")
-    total = sum(len(f[5]) for f in frames)
-    print(f"  art/{folder.relative_to(ART).as_posix()}/ -> {name}.c ({len(frames)} кадров, {total // 1024} КБ)")
+    total = sum(len(k[2]) for k in uniq)
+    print(f"  art/{folder.relative_to(ART).as_posix()}/ -> {name}.c ({len(frames)} кадров, разных {len(uniq)}, {total // 1024} КБ)")
     return True
 
 
