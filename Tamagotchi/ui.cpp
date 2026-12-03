@@ -222,7 +222,7 @@ static bool shyPlaying = false;         // пока играет — новые 
 // ---- покадровые анимации яйца (art/egg/wobble_auto, art/egg/shy_auto) ----
 // Кадры хранятся в исходном размере; при запуске один раз увеличиваются ×3 в PSRAM
 // (одинаковые кадры — один раз). Во время игры просто переключаются готовые картинки.
-#define WOBBLE_FPS 15
+#define WOBBLE_FPS 12
 #define SHY_FPS    12
 
 struct Player {
