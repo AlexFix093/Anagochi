@@ -250,6 +250,24 @@ static int expand_anim(const Anim *an, lv_img_dsc_t *out) {
     for (int j = 0; j < i; j++) if (an->frames[j].data == f.data) { same = j; break; }
     if (same >= 0) { out[i] = out[same]; continue; }
     const int W = f.w * 3, H = f.h * 3;
+    if (an->mono) {
+      // Одноцветная: маска 1 бит -> ×3 маска 1 байт (LV_IMG_CF_ALPHA_8BIT), цвет задаёт img_recolor
+      uint8_t *m = (uint8_t *)alloc_big((size_t)W * H);
+      if (!m) return 0;
+      const int stride = (f.w + 7) / 8;
+      for (int y = 0; y < f.h; y++)
+        for (int x = 0; x < f.w; x++) {
+          const uint8_t v = (f.data[y * stride + x / 8] & (0x80 >> (x % 8))) ? 0xFF : 0x00;
+          for (int dy = 0; dy < 3; dy++) memset(m + (size_t)(y * 3 + dy) * W + x * 3, v, 3);
+        }
+      lv_img_dsc_t &d = out[i];
+      d.header.cf = LV_IMG_CF_ALPHA_8BIT;
+      d.header.w = W;
+      d.header.h = H;
+      d.data_size = (uint32_t)W * H;
+      d.data = m;
+      continue;
+    }
     uint8_t *buf = (uint8_t *)alloc_big((size_t)W * H * 3);
     if (!buf) return 0;
     for (int y = 0; y < f.h; y++)
@@ -543,6 +561,32 @@ static lv_obj_t *make_image_button(int x, int y, const lv_img_dsc_t *img, Action
 static void sleep_init();
 static void aod_touch_cb(lv_event_t *e);
 
+// ---- плавное пробуждение через яркость экрана ----
+// Яркость меняет сам дисплей по одной короткой команде — ничего не перерисовывается,
+// поэтому это почти бесплатно для процессора (в отличие от полупрозрачного слоя на весь экран).
+static bool holding = false;            // палец держат на экране ожидания
+
+static void anim_brightness(void *, int32_t v) { hal_set_brightness((uint8_t)v); }
+
+static void brightness_to(int from, int to, uint32_t ms) {
+  lv_anim_del(nullptr, anim_brightness);
+  lv_anim_t a;
+  lv_anim_init(&a);
+  lv_anim_set_var(&a, nullptr);
+  lv_anim_set_exec_cb(&a, anim_brightness);
+  lv_anim_set_values(&a, from, to);
+  lv_anim_set_time(&a, ms);
+  lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+  lv_anim_start(&a);
+}
+
+static void hold_cancel() {             // отпустили раньше времени: вибрация стихает, яркость обратно
+  if (!holding) return;
+  holding = false;
+  haptics_stop();
+  hal_set_brightness(AOD_BRIGHTNESS);
+}
+
 // Удержание питомца ~2 с — включить/выключить звук (при включении играет тест-гамма)
 static void sound_hold_cb(lv_event_t *e) {
   static int repeats = 0;
@@ -694,9 +738,10 @@ void ui_init(Pet *p) {
   aodDate = lv_label_create(aodBox);
   lv_obj_set_style_text_font(aodDate, &lv_font_montserrat_20, 0);
   lv_obj_set_style_text_color(aodDate, lv_color_hex(0x8A8A9A), 0);
-#if SHAKE_TO_WAKE
+#if 1
   aodHint = lv_label_create(aodBox);
-  lv_label_set_text(aodHint, TOUCH_WAKE ? "tap or shake to wake" : "shake to wake");
+  lv_label_set_text(aodHint, WAKE_HOLD_MS > 0 ? (SHAKE_TO_WAKE ? "hold or shake to wake" : "hold to wake")
+                                              : (SHAKE_TO_WAKE ? "tap or shake to wake" : "tap to wake"));
   // (на зарядке вместо часов — анимация сна; свайп переключает)
   lv_obj_set_style_text_font(aodHint, &lv_font_montserrat_14, 0);
   lv_obj_set_style_text_color(aodHint, lv_color_hex(0x5A5A6A), 0);
@@ -713,10 +758,14 @@ void ui_init(Pet *p) {
   lv_obj_clear_flag(sleepImg, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_add_flag(sleepBox, LV_OBJ_FLAG_HIDDEN);
   sleep_init();
-  // Экран ожидания: свайп — "сон / часы", тап — разбудить (если разрешено TOUCH_WAKE)
+  // Экран ожидания: свайп — "сон / часы", удержание пальца — разбудить
   lv_obj_clear_flag(aodScr, LV_OBJ_FLAG_GESTURE_BUBBLE);   // жест ловит сам экран (иначе "всплывает" в никуда)
   lv_obj_add_event_cb(aodScr, aod_touch_cb, LV_EVENT_GESTURE, NULL);
   lv_obj_add_event_cb(aodScr, aod_touch_cb, LV_EVENT_SHORT_CLICKED, NULL);
+  lv_obj_add_event_cb(aodScr, aod_touch_cb, LV_EVENT_PRESSED, NULL);
+  lv_obj_add_event_cb(aodScr, aod_touch_cb, LV_EVENT_PRESSING, NULL);
+  lv_obj_add_event_cb(aodScr, aod_touch_cb, LV_EVENT_RELEASED, NULL);
+  lv_obj_add_event_cb(aodScr, aod_touch_cb, LV_EVENT_PRESS_LOST, NULL);
 
   lv_timer_create(blink_cb, 3000, NULL);
   start_idle_bounce();
@@ -735,6 +784,10 @@ static void sleep_init() {
 #ifdef HAVE_ANIM_SLEEP
   sleepFrames = (lv_img_dsc_t *)calloc(anim_sleep.count, sizeof(lv_img_dsc_t));
   if (sleepFrames) sleepCount = expand_anim(&anim_sleep, sleepFrames);
+  if (anim_sleep.mono) {                      // одноцветная — красим её цветом из рисунка
+    lv_obj_set_style_img_recolor(sleepImg, lv_color_hex(anim_sleep.color), 0);
+    lv_obj_set_style_img_recolor_opa(sleepImg, LV_OPA_COVER, 0);
+  }
 #endif
 }
 
@@ -779,8 +832,36 @@ static void aod_touch_cb(lv_event_t *e) {
     }
     return;
   }
-  // Тап: разбудить (если разрешено касанием). Свайп только что был — это не тап.
-  if (TOUCH_WAKE && lv_tick_elaps(lastGesture) > 400) hal_screen_wake();
+  // Разбудить — удержанием пальца WAKE_HOLD_MS почти на месте (свайп не считается).
+  // Пока держишь: вибрация нарастает от слабой к сильной, экран разгорается ярче.
+  static uint32_t pressT = 0;
+  static lv_point_t pressP;
+  lv_point_t p;
+  lv_indev_get_point(lv_indev_get_act(), &p);
+  const lv_event_code_t code = lv_event_get_code(e);
+  if (code == LV_EVENT_PRESSED) {
+    pressT = lv_tick_get(); pressP = p; holding = true;
+    hal_idle_display_on();                               // экран был погашен — покажем нарастание
+    return;
+  }
+  if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) { hold_cancel(); return; }
+  if (lv_tick_elaps(lastGesture) < 400) { hold_cancel(); return; }   // только что был свайп
+#if WAKE_HOLD_MS > 0
+  if (code == LV_EVENT_PRESSING && holding) {
+    if (LV_ABS(p.x - pressP.x) >= 25 || LV_ABS(p.y - pressP.y) >= 25) { hold_cancel(); return; }  // это свайп
+    const float k = (float)lv_tick_elaps(pressT) / WAKE_HOLD_MS;
+    if (k >= 1.0f) {                                     // додержал — просыпаемся
+      holding = false;
+      haptics_stop();
+      hal_screen_wake();
+      return;
+    }
+    haptics_level(0.15f + 0.85f * k);                    // жжж — сильнее, сильнее…
+    hal_set_brightness((uint8_t)(AOD_BRIGHTNESS + (255 - AOD_BRIGHTNESS) * k * k));   // разгорается
+  }
+#else
+  if (code == LV_EVENT_SHORT_CLICKED) hal_screen_wake();
+#endif
 }
 
 static void aod_update(uint32_t now) {
@@ -808,8 +889,11 @@ void ui_set_aod(bool on) {
     lv_scr_load(aodScr);
   } else {
     aod_mode(false);
+    holding = false;
+    haptics_stop();
     lv_scr_load(mainScr);
     haptics_play(HAP_WAKE);
+    brightness_to(0, SCREEN_BRIGHTNESS, 450);  // экран с яйцом плавно проявляется из темноты
   }
 }
 
@@ -844,7 +928,11 @@ void ui_update(uint32_t now) {
 
   if (aodOn) {
     aod_update(now);
-    if (sleepMode && !hal_usb_power()) aod_mode(false);   // сняли с зарядки — часы
+    static bool lastUsb = false;
+    const bool usb = hal_usb_power();
+    if (sleepMode && !usb) aod_mode(false);              // сняли с зарядки — часы
+    if (!sleepMode && usb && !lastUsb) aod_mode(true);   // поставили на зарядку — сон
+    lastUsb = usb;
   }
 
   PetStage st = pet->stage(now);

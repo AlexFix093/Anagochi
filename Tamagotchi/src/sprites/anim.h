@@ -4,10 +4,12 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-// Кадр в исходном размере (RGB565 + альфа, 3 байта на пиксель). ox/oy — левый верхний угол кадра
+// Кадр в исходном размере (RGB565 + альфа, 3 байта на пиксель; у одноцветных — маска). ox/oy — левый верхний угол кадра
 // в точках экрана относительно левого верхнего угла обычного яйца.
 typedef struct { const uint8_t *data; int w, h, ox, oy; } AnimFrame;
-typedef struct { const AnimFrame *frames; int count; } Anim;
+// mono = 1: все видимые пиксели одного цвета (color, 0xRRGGBB). Тогда data — маска 1 бит на пиксель
+// (ряды по (w+7)/8 байт, старший бит слева); на плате рисуется этим цветом (в 3 раза меньше памяти).
+typedef struct { const AnimFrame *frames; int count; int mono; uint32_t color; } Anim;
 extern const Anim anim_wobble;
 #define HAVE_ANIM_WOBBLE 1
 extern const Anim anim_shy;

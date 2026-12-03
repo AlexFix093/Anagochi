@@ -90,3 +90,24 @@ void haptics_play(Hap h) {
 }
 
 bool haptics_ok() { return ok; }
+
+// Непрерывная вибрация (Real-Time Playback): сила задаётся числом и меняется на лету.
+static bool rtp = false;
+static int  rtpLast = -1;
+void haptics_level(float level) {
+  if (!ok) return;
+  if (level < 0) level = 0;
+  if (level > 1) level = 1;
+  const int v = (int)(level * 0x7F);       // 0..127 (знаковый формат: положительная сила)
+  if (!rtp) { wr(REG_MODE, 0x05); rtp = true; rtpLast = -1; }
+  if (abs(v - rtpLast) < 3) return;         // не дёргаем шину по мелочам
+  rtpLast = v;
+  wr(REG_RTPIN, (uint8_t)v);
+}
+
+void haptics_stop() {
+  if (!ok || !rtp) return;
+  wr(REG_RTPIN, 0);
+  wr(REG_MODE, 0x00);                       // обратно: эффекты из библиотеки
+  rtp = false;
+}

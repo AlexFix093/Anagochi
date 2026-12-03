@@ -1746,4 +1746,4 @@ static const AnimFrame anim_wobble_frames[] = {
   { anim_wobble_1, 44, 57, 33, 18 },   // wobble new (9).png
   { anim_wobble_0, 44, 57, 30, 18 },   // wobble new (10).png
 };
-const Anim anim_wobble = { anim_wobble_frames, 10 };
+const Anim anim_wobble = { anim_wobble_frames, 10, 0, 0xFFFFFF };

@@ -16,3 +16,5 @@ enum Hap {
 void haptics_init();          // после hal_init()
 void haptics_play(Hap h);     // не блокирует: эффект играет сам драйвер
 bool haptics_ok();
+void haptics_level(float level);   // непрерывная вибрация с силой 0..1 (можно менять на лету)
+void haptics_stop();               // остановить непрерывную вибрацию

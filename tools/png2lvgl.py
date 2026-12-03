@@ -301,10 +301,12 @@ def write_anim_header(built):
 #ifdef __cplusplus
 extern "C" {
 #endif
-// Кадр в исходном размере (RGB565 + альфа, 3 байта на пиксель). ox/oy — левый верхний угол кадра
+// Кадр в исходном размере (RGB565 + альфа, 3 байта на пиксель; у одноцветных — маска). ox/oy — левый верхний угол кадра
 // в точках экрана относительно левого верхнего угла обычного яйца.
 typedef struct { const uint8_t *data; int w, h, ox, oy; } AnimFrame;
-typedef struct { const AnimFrame *frames; int count; } Anim;
+// mono = 1: все видимые пиксели одного цвета (color, 0xRRGGBB). Тогда data — маска 1 бит на пиксель
+// (ряды по (w+7)/8 байт, старший бит слева); на плате рисуется этим цветом (в 3 раза меньше памяти).
+typedef struct { const AnimFrame *frames; int count; int mono; uint32_t color; } Anim;
 """ + "".join(f"extern const Anim {n};\n#define HAVE_{n.upper()} 1\n" for n in built) + """#ifdef __cplusplus
 }
 #endif
@@ -325,6 +327,14 @@ def make_anim(folder: pathlib.Path, name: str, reverse: bool, align="anchor"):
         return cache[c]
 
     rax, ray = _anchor(ref)
+    # Одноцветная анимация? (все видимые пиксели всех кадров одного цвета)
+    seen = set()
+    for f in files:
+        for r, g, b, a in Image.open(f).convert("RGBA").getdata():
+            if a >= 128:
+                seen.add((r, g, b))
+    mono = len(seen) == 1
+    mono_color = next(iter(seen)) if mono else (255, 255, 255)
     frames = []
     for f in files:
         im = Image.open(f).convert("RGBA")
@@ -342,6 +352,17 @@ def make_anim(folder: pathlib.Path, name: str, reverse: bool, align="anchor"):
         im = im.crop(bb)
         w, h = im.size
         data = bytearray()
+        if mono:                                   # маска: 1 бит на пиксель
+            a = im.getchannel("A").load()
+            for y in range(h):
+                for x0 in range(0, w, 8):
+                    byte = 0
+                    for k in range(8):
+                        if x0 + k < w and a[x0 + k, y] >= 128:
+                            byte |= 0x80 >> k
+                    data.append(byte)
+            frames.append((f.name, w, h, ox, oy, data))
+            continue
         for r, g, b, a in im.getdata():
             if a < 128:
                 data += b"\x00\x00\x00"
@@ -369,10 +390,12 @@ def make_anim(folder: pathlib.Path, name: str, reverse: bool, align="anchor"):
     for fname, w, h, ox, oy, data in frames:
         parts.append(f"  {{ {uniq[(w, h, bytes(data))]}, {w}, {h}, {ox}, {oy} }},   // {fname}")
     parts.append("};")
-    parts.append(f"const Anim {name} = {{ {name}_frames, {len(frames)} }};")
+    color = "0x%02X%02X%02X" % mono_color
+    parts.append(f"const Anim {name} = {{ {name}_frames, {len(frames)}, {1 if mono else 0}, {color} }};")
     (OUT / f"{name}.c").write_text("\n".join(parts) + "\n", encoding="utf-8")
     total = sum(len(k[2]) for k in uniq)
-    print(f"  art/{folder.relative_to(ART).as_posix()}/ -> {name}.c ({len(frames)} кадров, разных {len(uniq)}, {total // 1024} КБ)")
+    kind = "одноцветная, маска" if mono else "цветная"
+    print(f"  art/{folder.relative_to(ART).as_posix()}/ -> {name}.c ({len(frames)} кадров, разных {len(uniq)}, {total // 1024} КБ, {kind})")
     return True
 
 

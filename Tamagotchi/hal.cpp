@@ -11,6 +11,8 @@
 #include <XPowersLib.h>
 #include <SensorQMI8658.hpp>
 #include <math.h>
+#include <esp_sleep.h>
+#include <driver/gpio.h>
 
 // ---------------- Дисплей ----------------
 static Arduino_DataBus *bus = new Arduino_ESP32QSPI(
@@ -26,6 +28,7 @@ static bool imuOk = false;
 static bool pmuOk = false;
 
 static volatile bool touchIrq = false;
+static void IRAM_ATTR touch_isr() { touchIrq = true; }
 static bool screenOn = true;
 static void (*idleCb)(bool) = nullptr;
 void hal_set_idle_cb(void (*cb)(bool)) { idleCb = cb; }
@@ -58,13 +61,13 @@ static void flush_cb(lv_disp_drv_t *disp, const lv_area_t *a, lv_color_t *px) {
   lv_disp_flush_ready(disp);
 }
 
+static bool touchDown = false;      // палец сейчас на экране
 static void touch_read_cb(lv_indev_drv_t *, lv_indev_data_t *data) {
-  static bool wasPressed = false;
   static int16_t lx = 0, ly = 0;
   int16_t x[1], y[1];
 
   data->state = LV_INDEV_STATE_REL;
-  if (!touchIrq && !wasPressed) { data->point.x = lx; data->point.y = ly; return; }
+  if (!touchIrq && !touchDown) { data->point.x = lx; data->point.y = ly; return; }
   touchIrq = false;
 
   bool pressed = touch.getPoint(x, y, 1) > 0;
@@ -72,14 +75,14 @@ static void touch_read_cb(lv_indev_drv_t *, lv_indev_data_t *data) {
   data->point.x = lx;
   data->point.y = ly;
 
-  // В режиме ожидания касания передаются экрану ожидания: там тап будит (если TOUCH_WAKE),
-  // а свайп переключает "сон / часы". Будить тут же, в драйвере, больше не нужно.
+  // В режиме ожидания касания передаются экрану ожидания: там удержание будит (WAKE_HOLD_MS),
+  // а свайп переключает "сон / часы".
   if (swallowTouch) {
     if (!pressed) swallowTouch = false;  // ждём, пока палец уберут
-    wasPressed = pressed;
+    touchDown = pressed;
     return;
   }
-  wasPressed = pressed;
+  touchDown = pressed;
   data->state = pressed ? LV_INDEV_STATE_PR : LV_INDEV_STATE_REL;
 }
 
@@ -148,7 +151,7 @@ void hal_init() {
   touch.reset();
   touch.setMaxCoordinates(LCD_WIDTH, LCD_HEIGHT);
   touch.setMirrorXY(true, true);
-  attachInterrupt(TP_INT, [] { touchIrq = true; }, FALLING);
+  attachInterrupt(TP_INT, touch_isr, FALLING);
 
   // Дисплей
   gfx->begin();
@@ -185,19 +188,43 @@ void hal_init() {
   esp_timer_start_periodic(t, 2000);
 }
 
+// ---- экономия батареи в режиме ожидания (не на зарядке) ----
+static bool usbCached = false;     // есть питание по USB (обновляется раз в секунду)
+static bool screenDark = false;    // экран погашен полностью (после AOD_OFF_MIN минут без дела)
+static uint32_t idleSince = 0;     // когда начался режим ожидания
+
 void hal_screen_wake() {
   if (screenOn) return;
+  screenDark = false;
+  if (touchDown) swallowTouch = true;   // палец, которым будили, ещё на экране — не нажимать им кнопки
+#if !SHAKE_TO_WAKE
+  if (imuOk) imu.enableAccelerometer(); // датчик движения нужен днём (игра "Прогулка")
+#endif
   gfx->displayOn();
-  gfx->setBrightness(SCREEN_BRIGHTNESS);
+  gfx->setBrightness(0);                 // интерфейс сам плавно проявит экран (ui_set_aod)
   screenOn = true;
   if (idleCb) idleCb(false);
   lv_disp_trig_activity(NULL);
 }
 
 // Бездействие: либо экран "часы" на тусклой яркости, либо полностью гасим
+void hal_set_brightness(uint8_t b) { gfx->setBrightness(b); }
+
+void hal_idle_display_on() {
+  if (screenOn || !screenDark) return;
+  screenDark = false;
+  gfx->displayOn();
+  gfx->setBrightness(AOD_BRIGHTNESS);
+  idleSince = millis();
+}
+
 static void screen_off() {
   if (!screenOn) return;
   screenOn = false;
+  idleSince = millis();
+#if !SHAKE_TO_WAKE
+  if (imuOk) imu.disableAccelerometer(); // в ожидании тряской не будим — датчик не нужен
+#endif
 #if AOD_ENABLED
   if (idleCb) idleCb(true);
   gfx->setBrightness(AOD_BRIGHTNESS);
@@ -254,6 +281,23 @@ static void pwr_key_poll() {
   pmu.clearIrqStatus();
 }
 
+// Лёгкий сон процессора на SLEEP_TICK_MS: память и экран сохраняются, просыпается от касания
+// (прерывание сенсора, GPIO TP_INT) или по таймеру — проверить тряску, кнопку PWR, обновить часы.
+// Только когда не на зарядке: на USB экономить незачем, а Serial Monitor не отваливается.
+static void light_sleep_tick() {
+  if (touchIrq) return;                             // касание уже ждёт обработки
+  gpio_wakeup_enable((gpio_num_t)TP_INT, GPIO_INTR_LOW_LEVEL);
+  esp_sleep_enable_gpio_wakeup();
+  esp_sleep_enable_timer_wakeup((uint64_t)SLEEP_TICK_MS * 1000ULL);
+  const int64_t t0 = esp_timer_get_time();
+  esp_light_sleep_start();
+  const int64_t slept = esp_timer_get_time() - t0;
+  gpio_wakeup_disable((gpio_num_t)TP_INT);
+  attachInterrupt(TP_INT, touch_isr, FALLING);      // вернуть обычное прерывание по фронту
+  lv_tick_inc((uint32_t)(slept / 1000));            // таймер LVGL во сне стоял — догоняем
+  if (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_GPIO) touchIrq = true;
+}
+
 void hal_loop() {
   // Замер плавности: раз в 2 с печатаем в Serial кадры/с и сколько мс уходит на отрисовку
   static uint32_t perfT0 = millis(), perfBusy = 0, perfMax = 0;
@@ -274,11 +318,37 @@ void hal_loop() {
     perfT0 = millis(); perfFrames = 0; perfBusy = 0; perfMax = 0; perfFlushUs = 0;
   }
   if (screenOn && !keepAwake && lv_disp_get_inactive_time(NULL) > SCREEN_TIMEOUT_MS) screen_off();
+
+  static uint32_t usbCheck = 0;
+  if (millis() - usbCheck >= 1000) {
+    usbCheck = millis();
+    const bool usb = pmuOk && pmu.isVbusIn();
+    if (usb && screenDark) {                        // поставили на зарядку, пока экран погашен —
+      screenDark = false;                           // включаем экран ожидания (там будет анимация сна)
+      gfx->displayOn();
+      gfx->setBrightness(AOD_BRIGHTNESS);
+      idleSince = millis();
+    }
+    usbCached = usb;
+  }
+
   if (!screenOn) {
 #if SHAKE_TO_WAKE
     if (imuOk) shake_poll();
 #endif
     if (pmuOk) pwr_key_poll();
+#if AOD_OFF_MIN > 0
+    // Долго без дела и не на зарядке — гасим экран совсем (будят тап, тряска, PWR)
+    if (!screenDark && !usbCached && millis() - idleSince > (uint32_t)AOD_OFF_MIN * 60000UL) {
+      screenDark = true;
+      gfx->setBrightness(0);
+      gfx->displayOff();
+      Serial.println("[power] screen off");
+    }
+#endif
+#if LIGHT_SLEEP
+    if (!screenOn && !keepAwake && !usbCached && !touchDown) light_sleep_tick();   // пока палец на экране — не спим
+#endif
   }
 }
 
