@@ -1435,7 +1435,7 @@ static void aod_touch_cb(lv_event_t *e) {
     // LVGL может прислать жест несколько раз за один свайп — учитываем первый
     if ((d == LV_DIR_LEFT || d == LV_DIR_RIGHT) && lv_tick_elaps(lastGesture) > 500) {
       lastGesture = lv_tick_get();
-      aod_mode(!sleepMode && sleepCount > 0);    // сон <-> часы
+      aod_mode(!sleepMode && sleepCount > 0 && hal_usb_power());   // сон <-> часы (сон — только на зарядке)
     }
     return;
   }
