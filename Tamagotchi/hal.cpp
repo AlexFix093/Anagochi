@@ -64,18 +64,50 @@ static void flush_cb(lv_disp_drv_t *disp, const lv_area_t *a, lv_color_t *px) {
 }
 
 static bool touchDown = false;      // палец сейчас на экране
+static void (*swipe2Cb)() = nullptr;
+void hal_set_two_finger_swipe_cb(void (*cb)()) { swipe2Cb = cb; }
+
 static void touch_read_cb(lv_indev_drv_t *, lv_indev_data_t *data) {
   static int16_t lx = 0, ly = 0;
-  int16_t x[1], y[1];
+  static bool two = false, twoFired = false;   // два пальца на экране / свайп уже сработал
+  static int16_t twoY0 = 0;
+  int16_t x[5], y[5];                          // драйвер пишет столько точек, сколько пальцев (до 2), — с запасом
 
   data->state = LV_INDEV_STATE_REL;
   if (!touchIrq && !touchDown) { data->point.x = lx; data->point.y = ly; return; }
   touchIrq = false;
 
-  bool pressed = touch.getPoint(x, y, 1) > 0;
+  const uint8_t n = touch.getPoint(x, y, 2);
+  const bool pressed = n > 0;
   if (pressed) { lx = x[0]; ly = y[0]; }
   data->point.x = lx;
   data->point.y = ly;
+
+  // Свайп двумя пальцами сверху вниз (открывает настройки)
+  if (n >= 2) {
+    const int16_t ay = (y[0] + y[1]) / 2;
+    if (!two) {
+      two = true;
+      twoFired = false;
+      twoY0 = ay;
+      // первый палец уже мог "нажать" яйцо или кнопку — уводим касание за экран (нажатие отменится без клика)
+      // и дальше до отпускания всех пальцев касания интерфейсу не передаём
+      if (!swallowTouch) {
+        data->point.x = -100;
+        data->point.y = -100;
+        data->state = LV_INDEV_STATE_PR;
+        swallowTouch = true;
+        touchDown = true;
+        return;
+      }
+    }
+    if (!twoFired && ay - twoY0 > TWO_FINGER_SWIPE_PX) {
+      twoFired = true;
+      if (swipe2Cb) swipe2Cb();
+    }
+  } else if (!pressed) {
+    two = false;
+  }
 
   // В режиме ожидания касания передаются экрану ожидания: там удержание будит (WAKE_HOLD_MS),
   // а свайп переключает "сон / часы".
@@ -389,6 +421,16 @@ void hal_loop() {
 }
 
 uint32_t hal_now() { return bootEpoch + (uint32_t)((esp_timer_get_time() - bootUs) / 1000000); }
+
+void hal_set_time(uint32_t epoch) {
+  time_t t = epoch;
+  struct tm tmv;
+  gmtime_r(&t, &tmv);
+  rtc.setDateTime(tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday, tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
+  bootEpoch = epoch;
+  bootUs = esp_timer_get_time();
+  Serial.printf("[hal] time set %02d:%02d\n", tmv.tm_hour, tmv.tm_min);
+}
 
 // Процент заряда. Одиночный сбой чтения по I2C или "батарея не найдена" на долю секунды
 // не показываем: держим последнее хорошее значение, "нет батареи" — только после 5 неудач подряд.

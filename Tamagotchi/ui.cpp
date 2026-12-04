@@ -564,6 +564,7 @@ static lv_obj_t *make_image_button(int x, int y, const lv_img_dsc_t *img, Action
 static void sleep_init();
 static void sleep_draw_cb(lv_event_t *e);
 static void clock_draw_cb(lv_event_t *e);
+static void settings_init();
 static void aod_touch_cb(lv_event_t *e);
 
 // ---- плавное пробуждение через яркость экрана ----
@@ -1206,6 +1207,7 @@ void ui_init(Pet *p) {
   lv_obj_add_flag(lblBubble, LV_OBJ_FLAG_HIDDEN);
   bubbleTimer = lv_timer_create(bubble_hide_cb, 2500, NULL);
   popup_init(scr);                      // окно состояния — поверх всего на главном экране
+  settings_init();                      // настройки: свайп двумя пальцами сверху вниз
   lv_timer_pause(bubbleTimer);
 
   // Кнопки — дугой по нижнему краю (радиус ~170 от центра)
@@ -1521,6 +1523,7 @@ static const CkGlyph CK_SMALL[] = {
   { 'V', { "#.#", "#.#", "#.#", "#.#", ".#." } }, { 'W', { "#...#", "#...#", "#.#.#", "##.##", "#...#" } },
   { 'Y', { "#.#", "#.#", ".#.", ".#.", ".#." } },
   { '*', { ".#.#.", "#####", "#####", ".###.", "..#.." } },          // сердечко
+  { '-', { "...", "...", "###", "...", "..." } }, { '.', { ".", ".", ".", ".", "#" } },
 };
 
 static const char *const *ck_small(char c) {
@@ -1592,15 +1595,218 @@ static void clock_draw_cb(lv_event_t *e) {
                 cx, y, CK_HINT_U, CK_HINT_COL);
 }
 
-static void aod_update(uint32_t now) {
-  static const char *WD[] = { "SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT" };
-  static const char *MO[] = { "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC" };
-  static int lastMin = -1;
+// ---- Настройки (свайп двумя пальцами сверху вниз по главному экрану) ----
+// Тот же пиксельный стиль, что у часов: время (стрелки над и под часами/минутами), громкость
+// (5 ступеней сердечками, − и +), кнопка "CHECK UPDATES" (на будущее — обновление по Wi-Fi), крестик.
+// Рисует один объект на весь экран; кнопки — прозрачные зоны касания поверх. Перерисовка только по нажатию.
+static int aodLastMin = -1;                         // минута, показанная на часах ожидания (-1 — перерисовать)
+static lv_obj_t *setScr, *setDraw;
+enum SetBtn { SB_H_UP, SB_M_UP, SB_H_DN, SB_M_DN, SB_VOL_DN, SB_VOL_UP, SB_UPDATE, SB_CLOSE, SB_COUNT };
+static lv_obj_t *setBtn[SB_COUNT];
+static const lv_area_t SET_ZONE[SB_COUNT] = {        // зоны касания (координаты экрана)
+  { 110, 112, 222, 150 }, { 244, 112, 356, 150 },    // ▲ часы, ▲ минуты
+  { 110, 226, 222, 260 }, { 244, 226, 356, 260 },    // ▼ часы, ▼ минуты
+  {  83, 296, 135, 342 }, { 331, 296, 383, 342 },    // − и + громкости
+  { 113, 360, 353, 402 },                            // CHECK UPDATES
+  { 205, 410, 261, 450 },                            // крестик
+};
+#define SET_VOL_STEPS 5
+static int  setUpdState = 0;                         // 0 — кнопка, 1 — "CHECKING", 2 — ответ
+static uint32_t setUpdT = 0;
+static lv_timer_t *setTimer = nullptr;
+#define SET_ACCENT 0xFF9EB5
+
+static const char *const SET_ARROW_UP[] = { "..#..", ".###.", "#####", nullptr };
+static const char *const SET_ARROW_DN[] = { "#####", ".###.", "..#..", nullptr };
+static const char *const SET_MINUS[]    = { "#####", nullptr };
+static const char *const SET_PLUS[]     = { "..#..", "..#..", "#####", "..#..", "..#..", nullptr };
+static const char *const SET_CROSS[]    = { "#...#", ".#.#.", "..#..", ".#.#.", "#...#", nullptr };
+static const char *const SET_HEART[]    = { ".#.#.", "#####", "#####", ".###.", "..#..", nullptr };
+static const char *const SET_HEART_O[]  = { ".#.#.", "#.#.#", "#...#", ".#.#.", "..#..", nullptr };
+
+static int pat_rows(const char *const *p) { int n = 0; while (p[n]) n++; return n; }
+static void set_pat(lv_draw_ctx_t *ctx, const char *const *p, int cx, int cy, int u, uint32_t col) {
+  const int w = (int)strlen(p[0]), h = pat_rows(p);
+  ck_cells(ctx, p, h, cx - w * u / 2, cy - h * u / 2, u, col);
+}
+static void set_fill(lv_draw_ctx_t *ctx, int x1, int y1, int x2, int y2, uint32_t col) {
+  lv_draw_rect_dsc_t d;
+  lv_draw_rect_dsc_init(&d);
+  d.bg_color = lv_color_hex(col);
+  lv_area_t a = { (lv_coord_t)x1, (lv_coord_t)y1, (lv_coord_t)x2, (lv_coord_t)y2 };
+  lv_draw_rect(ctx, &d, &a);
+}
+// пиксельная рамка со срезанными углами и тенью; нажатая — "вдавлена" (сдвинута на тень вниз)
+static void set_frame(lv_draw_ctx_t *ctx, const lv_area_t &z, bool pressed, uint32_t col) {
+  const int u = 3, sh = pressed ? u : 0;
+  const int x1 = z.x1, x2 = z.x2, y1 = z.y1 + sh, y2 = z.y2 - u + sh;
+  if (!pressed) {                                    // тень
+    set_fill(ctx, x1 + u, y2 + 1, x2 - u, y2 + u, CK_SHADOW_COL);
+  }
+  set_fill(ctx, x1 + u, y1, x2 - u, y1 + u - 1, col);           // верх
+  set_fill(ctx, x1 + u, y2 - u + 1, x2 - u, y2, col);           // низ
+  set_fill(ctx, x1, y1 + u, x1 + u - 1, y2 - u, col);           // лево
+  set_fill(ctx, x2 - u + 1, y1 + u, x2, y2 - u, col);           // право
+}
+static bool set_pressed(int b) { return setBtn[b] && lv_obj_has_state(setBtn[b], LV_STATE_PRESSED); }
+
+static void settings_draw_cb(lv_event_t *e) {
+  lv_draw_ctx_t *ctx = lv_event_get_draw_ctx(e);
+  ck_small_text(ctx, "SETTINGS", 233, 58, 4, CK_DATE_COL);
+  // время
+  time_t t = hal_now();
+  struct tm tmv;
+  gmtime_r(&t, &tmv);
+  char hm[8];
+  snprintf(hm, sizeof hm, "%02d:%02d", tmv.tm_hour, tmv.tm_min);
+  const int U = 9, ty = 154;                          // цифры 5×7 клеток по 9 точек: 234×63
+  for (int pass = 0; pass < 2; pass++) {
+    const int sh = pass ? 0 : 4;
+    int x = 233 - ck_big_w(hm) * U / 2;
+    for (const char *p = hm; *p; p++) {
+      ck_cells(ctx, CK_BIG[*p == ':' ? 10 : *p - '0'], 7, x + sh, ty + sh, U, pass ? CK_TIME_COL : CK_SHADOW_COL);
+      x += ((*p == ':' ? 2 : 5) + 1) * U;
+    }
+  }
+  for (int b = SB_H_UP; b <= SB_M_DN; b++) {
+    const lv_area_t &z = SET_ZONE[b];
+    const int dy = set_pressed(b) ? 3 : 0;
+    set_pat(ctx, b <= SB_M_UP ? SET_ARROW_UP : SET_ARROW_DN, (z.x1 + z.x2) / 2, (z.y1 + z.y2) / 2 + dy, 6,
+            set_pressed(b) ? SET_ACCENT : CK_DATE_COL);
+  }
+  // громкость
+  ck_small_text(ctx, "VOLUME", 233, 274, 3, CK_HINT_COL);
+  const int lvl = (audio_volume() + 10) / 20;         // 0..5
+  for (int b = SB_VOL_DN; b <= SB_VOL_UP; b++) {
+    const lv_area_t &z = SET_ZONE[b];
+    set_frame(ctx, z, set_pressed(b), CK_DATE_COL);
+    set_pat(ctx, b == SB_VOL_DN ? SET_MINUS : SET_PLUS, (z.x1 + z.x2) / 2, (z.y1 + z.y2) / 2 - 1 + (set_pressed(b) ? 3 : 0), 4, CK_TIME_COL);
+  }
+  for (int i = 0; i < SET_VOL_STEPS; i++)
+    set_pat(ctx, i < lvl ? SET_HEART : SET_HEART_O, 233 + (i - 2) * 34, 318, 5, i < lvl ? SET_ACCENT : CK_HINT_COL);
+  // обновления
+  {
+    const lv_area_t &z = SET_ZONE[SB_UPDATE];
+    const bool pr = set_pressed(SB_UPDATE);
+    set_frame(ctx, z, pr, setUpdState == 2 ? SET_ACCENT : CK_DATE_COL);
+    char txt[24] = "CHECK UPDATES";
+    if (setUpdState == 1) {                             // "CHECKING" и бегущие точки
+      const int dots = (int)((millis() - setUpdT) / 300) % 4;
+      snprintf(txt, sizeof txt, "CHECKING%.*s", dots, "...");
+    } else if (setUpdState == 2) {
+      strcpy(txt, "NO WI-FI YET");
+    }
+    ck_small_text(ctx, txt, 233, (z.y1 + z.y2) / 2 - 9 + (pr ? 3 : 0), 3, setUpdState == 2 ? SET_ACCENT : CK_TIME_COL);
+  }
+  set_pat(ctx, SET_CROSS, 233, (SET_ZONE[SB_CLOSE].y1 + SET_ZONE[SB_CLOSE].y2) / 2 + (set_pressed(SB_CLOSE) ? 3 : 0), 5,
+          set_pressed(SB_CLOSE) ? SET_ACCENT : CK_DATE_COL);
+}
+
+static void settings_change_time(int dh, int dm) {
+  const uint32_t now = hal_now();
   time_t t = now;
   struct tm tmv;
   gmtime_r(&t, &tmv);
-  if (tmv.tm_min == lastMin) return;
-  lastMin = tmv.tm_min;
+  const int h = (tmv.tm_hour + dh + 24) % 24, m = (tmv.tm_min + dm + 60) % 60;   // без переноса между часами и минутами
+  const uint32_t day = now - (now % 86400);
+  const uint32_t nt = day + h * 3600 + m * 60;      // секунды обнуляем — время "ровное"
+  hal_set_time(nt);
+  if (pet) pet->shiftTime((int32_t)(nt - now));     // питомец не "проживает" переведённые часы
+  aodLastMin = -1;
+}
+
+static void settings_tick(lv_timer_t *) {
+  if (setUpdState == 1 && millis() - setUpdT > 1800) { setUpdState = 2; setUpdT = millis(); }
+  else if (setUpdState == 2 && millis() - setUpdT > 2500) setUpdState = 0;
+  if (!setUpdState) { lv_timer_del(setTimer); setTimer = nullptr; }
+  hal_no_sleep_for(400);
+  lv_obj_invalidate_area(setDraw, &SET_ZONE[SB_UPDATE]);
+}
+
+static void settings_close() {
+  if (setTimer) { lv_timer_del(setTimer); setTimer = nullptr; }
+  setUpdState = 0;
+  lv_scr_load_anim(mainScr, LV_SCR_LOAD_ANIM_MOVE_TOP, 250, 0, false);
+}
+
+static void settings_btn_cb(lv_event_t *e) {
+  const int b = (int)(intptr_t)lv_event_get_user_data(e);
+  const lv_event_code_t code = lv_event_get_code(e);
+  if (code == LV_EVENT_PRESSED || code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+    lv_obj_invalidate(setDraw);                       // нажатая кнопка "вдавливается"
+    return;
+  }
+  // CLICKED, а стрелки и громкость — ещё и повтор при удержании
+  if (code != LV_EVENT_CLICKED && !(code == LV_EVENT_LONG_PRESSED_REPEAT && b <= SB_VOL_UP)) return;
+  switch (b) {
+    case SB_H_UP: settings_change_time(1, 0); break;
+    case SB_H_DN: settings_change_time(-1, 0); break;
+    case SB_M_UP: settings_change_time(0, 1); break;
+    case SB_M_DN: settings_change_time(0, -1); break;
+    case SB_VOL_DN:
+    case SB_VOL_UP: {
+      const int lvl = LV_CLAMP(0, (audio_volume() + 10) / 20 + (b == SB_VOL_UP ? 1 : -1), SET_VOL_STEPS);
+      audio_set_volume(lvl * 20);
+      audio_play(SFX_TAP);                            // сразу слышно, какая громкость
+      break;
+    }
+    case SB_UPDATE:
+      // TODO: здесь будет проверка обновления по Wi-Fi (OTA); пока — честное "нет Wi-Fi"
+      if (setUpdState == 0) {
+        setUpdState = 1;
+        setUpdT = millis();
+        if (!setTimer) setTimer = lv_timer_create(settings_tick, 100, NULL);
+      }
+      break;
+    case SB_CLOSE: settings_close(); return;
+  }
+  haptics_play(HAP_TICK);
+  lv_obj_invalidate(setDraw);
+}
+
+static void settings_gesture_cb(lv_event_t *) {
+  if (lv_indev_get_gesture_dir(lv_indev_get_act()) == LV_DIR_TOP) settings_close();   // свайп вверх — закрыть
+}
+
+// свайп двумя пальцами сверху вниз на главном экране (ловит hal по двум точкам тача)
+static void settings_open() {
+  if (lv_scr_act() != mainScr || lv_disp_get_default()->scr_to_load) return;
+  if (popLayer && !lv_obj_has_flag(popLayer, LV_OBJ_FLAG_HIDDEN)) return;   // открыто окно состояния
+  lv_obj_invalidate(setDraw);
+  haptics_play(HAP_TICK);
+  lv_scr_load_anim(setScr, LV_SCR_LOAD_ANIM_MOVE_BOTTOM, 250, 0, false);
+}
+
+static void settings_init() {
+  setScr = lv_obj_create(NULL);
+  lv_obj_set_style_bg_color(setScr, C_BG, 0);
+  lv_obj_clear_flag(setScr, LV_OBJ_FLAG_SCROLLABLE);
+  setDraw = lv_obj_create(setScr);
+  lv_obj_remove_style_all(setDraw);
+  lv_obj_set_size(setDraw, SCR_H, SCR_H);
+  lv_obj_clear_flag(setDraw, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_event_cb(setDraw, settings_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
+  for (int b = 0; b < SB_COUNT; b++) {
+    const lv_area_t &z = SET_ZONE[b];
+    lv_obj_t *o = lv_obj_create(setScr);
+    lv_obj_remove_style_all(o);
+    lv_obj_set_pos(o, z.x1, z.y1);
+    lv_obj_set_size(o, z.x2 - z.x1 + 1, z.y2 - z.y1 + 1);
+    lv_obj_add_event_cb(o, settings_btn_cb, LV_EVENT_ALL, (void *)(intptr_t)b);
+    setBtn[b] = o;
+  }
+  lv_obj_add_event_cb(setScr, settings_gesture_cb, LV_EVENT_GESTURE, NULL);
+  hal_set_two_finger_swipe_cb(settings_open);
+}
+
+static void aod_update(uint32_t now) {
+  static const char *WD[] = { "SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT" };
+  static const char *MO[] = { "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC" };
+  time_t t = now;
+  struct tm tmv;
+  gmtime_r(&t, &tmv);
+  if (tmv.tm_min == aodLastMin) return;
+  aodLastMin = tmv.tm_min;
   snprintf(clockTime, sizeof clockTime, "%02d:%02d", tmv.tm_hour, tmv.tm_min);
   snprintf(clockDate, sizeof clockDate, "%s * %d %s", WD[tmv.tm_wday], tmv.tm_mday, MO[tmv.tm_mon]);   // * — сердечко
   // Каждую минуту чуть сдвигаем часы, чтобы AMOLED не "выгорал" от неподвижной картинки

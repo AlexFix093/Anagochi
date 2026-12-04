@@ -32,7 +32,8 @@ public:
   PetResult clean();
   PetResult toggleSleep();
   PetResult pat();                  // погладить
-  void debugAdd(int stat, float delta);   // для превью/отладки: 0 сытость, 1 радость, 2 чистота
+  void debugAdd(int stat, float delta);
+  void shiftTime(int32_t delta);    // часы перевели: сдвигаем свои метки, чтобы не "прожить" лишние часы   // для превью/отладки: 0 сытость, 1 радость, 2 чистота
 
   const PetState &state() const { return s; }
   PetStage stage(uint32_t now) const;

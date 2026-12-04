@@ -46,6 +46,7 @@ static const Melody MELODIES[] = {
 static I2SClass i2s;
 static QueueHandle_t queue;
 static bool enabled = true;
+static int  volume = SOUND_VOLUME;     // 0..100, меняется в настройках
 static bool ready = false;
 static Preferences prefs;
 
@@ -80,7 +81,7 @@ static bool render_note(const Note &n) {
   const uint32_t attack = SAMPLE_RATE * 4 / 1000;        // 4 мс
   const uint32_t release = total * 35 / 100;             // хвост 35 %
   // 31000 из 32767 — почти полный размах; кривая v^2 ближе к восприятию громкости на слух
-  const float vol = constrain(SOUND_VOLUME, 0, 100) / 100.0f;
+  const float vol = constrain(volume, 0, 100) / 100.0f;
   const float amp0 = 31000.0f * vol * vol;
   const float drive = 1.0f + 5.0f * constrain(SOUND_BRIGHT, 0, 100) / 100.0f;
 
@@ -129,6 +130,7 @@ static void audio_task(void *) {
 void audio_init() {
   prefs.begin("cfg", false);
   enabled = prefs.getBool("sound", true);
+  volume = prefs.getUChar("vol", SOUND_VOLUME);
 
   pinMode(PA, OUTPUT);
   amp(false);
@@ -150,7 +152,7 @@ void audio_init() {
 }
 
 void audio_play(Sfx s) {
-  if (!ready || !enabled) return;
+  if (!ready || !enabled || volume <= 0) return;
   xQueueSend(queue, &s, 0);
 }
 
@@ -160,3 +162,10 @@ void audio_set_enabled(bool on) {
 }
 
 bool audio_enabled() { return enabled; }
+
+void audio_set_volume(int v) {
+  volume = constrain(v, 0, 100);
+  prefs.putUChar("vol", (uint8_t)volume);
+}
+
+int audio_volume() { return volume; }

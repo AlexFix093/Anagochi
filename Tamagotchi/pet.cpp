@@ -62,6 +62,13 @@ void Pet::update(uint32_t now) {
   if (dirty && now - lastSave >= 300) save();
 }
 
+void Pet::shiftTime(int32_t delta) {
+  s.lastUpdate += delta;
+  s.bornAt += delta;
+  lastSave += delta;
+  dirty = true;
+}
+
 void Pet::save() {
   if (!dirty) return;
   prefs.putBytes("state", &s, sizeof(s));

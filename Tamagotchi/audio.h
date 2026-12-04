@@ -20,3 +20,5 @@ void audio_init();
 void audio_play(Sfx s);          // не блокирует: звук играет в отдельной задаче
 void audio_set_enabled(bool on); // сохраняется во флеш
 bool audio_enabled();
+void audio_set_volume(int v);    // 0..100, сохраняется во флеш (0 — тишина)
+int  audio_volume();

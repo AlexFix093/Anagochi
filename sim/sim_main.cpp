@@ -42,6 +42,8 @@ uint32_t hal_now() {
   struct tm lt = *localtime(&t);
   return (uint32_t)(_mkgmtime(&lt) + timeOffset);
 }
+void hal_set_two_finger_swipe_cb(void (*)()) {}
+void hal_set_time(uint32_t t) { timeOffset += (int32_t)(t - hal_now()); }
 int  hal_battery_percent() { return 87; }
 bool hal_is_charging() { return false; }
 static bool usbPower = false;
@@ -73,6 +75,9 @@ void audio_play(Sfx) {}
 static bool soundOn = true;
 void audio_set_enabled(bool on) { soundOn = on; }
 bool audio_enabled() { return soundOn; }
+static int simVol = 60;
+void audio_set_volume(int v) { simVol = v; }
+int audio_volume() { return simVol; }
 
 // ---------------- Preferences в файле ----------------
 static std::map<std::string, std::vector<uint8_t>> g_store;
