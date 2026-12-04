@@ -338,6 +338,19 @@ static bool usb_host_active() {
   return lastSofMs && millis() - lastSofMs < 3000;
 }
 
+static bool sleptOnBattery = false;   // был лёгкий сон без USB — при подключении кабеля "переподключаемся"
+
+// Чистое переподключение к компьютеру: на 200 мс снимаем подтяжку D+ (компьютер видит "кабель вынули"),
+// потом возвращаем — он заново находит плату и создаёт COM-порт, как при новом подключении.
+static void usb_reattach() {
+  SET_PERI_REG_MASK(USB_SERIAL_JTAG_CONF0_REG, USB_SERIAL_JTAG_PAD_PULL_OVERRIDE);
+  CLEAR_PERI_REG_MASK(USB_SERIAL_JTAG_CONF0_REG, USB_SERIAL_JTAG_DP_PULLUP);
+  delay(200);
+  SET_PERI_REG_MASK(USB_SERIAL_JTAG_CONF0_REG, USB_SERIAL_JTAG_DP_PULLUP);
+  CLEAR_PERI_REG_MASK(USB_SERIAL_JTAG_CONF0_REG, USB_SERIAL_JTAG_PAD_PULL_OVERRIDE);
+  Serial.println("[power] USB re-attach after battery sleep");
+}
+
 static void light_sleep_tick() {
   if (touchIrq) return;                             // касание уже ждёт обработки
   if (usb_host_active()) return;                    // подключён компьютер — не спим, порт COM не пропадает
@@ -352,9 +365,12 @@ static void light_sleep_tick() {
   esp_sleep_enable_timer_wakeup((uint64_t)SLEEP_TICK_MS * 1000ULL);
   const int64_t t0 = esp_timer_get_time();
   esp_light_sleep_start();
+  sleptOnBattery = true;
   const int64_t slept = esp_timer_get_time() - t0;
   gpio_wakeup_disable((gpio_num_t)TP_INT);
-  CLEAR_PERI_REG_MASK(USB_SERIAL_JTAG_CONF0_REG, USB_SERIAL_JTAG_PAD_PULL_OVERRIDE);   // USB снова как обычно
+  // USB снова как обычно: сначала вернуть бит подтяжки (иначе он остаётся снятым), потом отдать управление железу
+  SET_PERI_REG_MASK(USB_SERIAL_JTAG_CONF0_REG, USB_SERIAL_JTAG_DP_PULLUP);
+  CLEAR_PERI_REG_MASK(USB_SERIAL_JTAG_CONF0_REG, USB_SERIAL_JTAG_PAD_PULL_OVERRIDE);
   attachInterrupt(TP_INT, touch_isr, FALLING);      // вернуть обычное прерывание по фронту
   lv_tick_inc((uint32_t)(slept / 1000));            // таймер LVGL во сне стоял — догоняем
   if (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_GPIO) touchIrq = true;
@@ -390,6 +406,10 @@ void hal_loop() {
     noVbus = vbus ? 0 : noVbus + 1;
     const bool usb = vbus || noVbus < 3 || usb_host_active();
     if (usb != usbCached) Serial.printf("[power] USB %s\n", usb ? "connected" : "disconnected — light sleep allowed");
+    if (vbus && sleptOnBattery) {                   // кабель вставили после сна от батареи
+      sleptOnBattery = false;
+      usb_reattach();
+    }
     if (usb && screenDark) {                        // поставили на зарядку, пока экран погашен —
       screenDark = false;                           // включаем экран ожидания (там будет анимация сна)
       gfx->displayOn();
