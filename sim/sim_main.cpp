@@ -43,6 +43,14 @@ uint32_t hal_now() {
   return (uint32_t)(_mkgmtime(&lt) + timeOffset);
 }
 void hal_set_two_finger_swipe_cb(void (*)()) {}
+#include "ota.h"
+void ota_start() {}
+void ota_stop() {}
+void ota_loop() {}
+OtaState ota_state() { return OTA_OFF; }
+int ota_progress() { return 0; }
+const char *ota_ip() { return ""; }
+void ota_set_before_update(void (*)()) {}
 void hal_set_time(uint32_t t) { timeOffset += (int32_t)(t - hal_now()); }
 int  hal_battery_percent() { return 87; }
 bool hal_is_charging() { return false; }

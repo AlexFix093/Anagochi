@@ -14,6 +14,7 @@
 #include "audio.h"
 #include "haptics.h"
 #include "game_steps.h"
+#include "ota.h"
 
 static Pet pet;
 
@@ -26,6 +27,7 @@ void setup() {
   pet.begin(hal_now());
   ui_init(&pet);
   hal_set_idle_cb(ui_set_aod);
+  ota_set_before_update([]() { pet.save(); });   // перед записью прошивки — сохранить питомца
   audio_play(SFX_BOOT);     // мелодия включения = проверка динамика
   Serial.println("Tamagotchi ready");
 }
@@ -34,6 +36,7 @@ void loop() {
   static uint32_t lastTick = 0;
   hal_loop();
   steps_game_loop();         // мини-игра: опрос датчика шагов
+  ota_loop();                // обновление по Wi-Fi (если включили в настройках)
 
   if (millis() - lastTick >= 1000) {
     lastTick = millis();

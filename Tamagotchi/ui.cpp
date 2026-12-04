@@ -6,6 +6,7 @@
 #include "audio.h"
 #include "haptics.h"
 #include "game_steps.h"
+#include "ota.h"
 #include <Arduino.h>
 #include <lvgl.h>
 #include <time.h>
@@ -1526,6 +1527,7 @@ static const CkGlyph CK_SMALL[] = {
   { 'Y', { "#.#", "#.#", ".#.", ".#.", ".#." } },
   { '*', { ".#.#.", "#####", "#####", ".###.", "..#.." } },          // сердечко
   { '-', { "...", "...", "###", "...", "..." } }, { '.', { ".", ".", ".", ".", "#" } },
+  { '%', { "#.#", "..#", ".#.", "#..", "#.#" } },
 };
 
 static const char *const *ck_small(char c) {
@@ -1613,9 +1615,8 @@ static const lv_area_t SET_ZONE[SB_COUNT] = {        // зоны касания 
   { 205, 410, 261, 450 },                            // крестик
 };
 #define SET_VOL_STEPS 5
-static int  setUpdState = 0;                         // 0 — кнопка, 1 — "CHECKING", 2 — ответ
-static uint32_t setUpdT = 0;
-static lv_timer_t *setTimer = nullptr;
+static lv_timer_t *otaTimer = nullptr;               // следит за Wi-Fi-обновлением, пока оно включено
+static bool otaAwake = false;                        // мы держим экран включённым ради обновления
 #define SET_ACCENT 0xFF9EB5
 
 static const char *const SET_ARROW_UP[] = { "..#..", ".###.", "#####", nullptr };
@@ -1690,15 +1691,26 @@ static void settings_draw_cb(lv_event_t *e) {
   {
     const lv_area_t &z = SET_ZONE[SB_UPDATE];
     const bool pr = set_pressed(SB_UPDATE);
-    set_frame(ctx, z, pr, setUpdState == 2 ? SET_ACCENT : CK_DATE_COL);
+    const OtaState st = ota_state();
+    const bool accent = st != OTA_OFF && st != OTA_CONNECTING;
+    set_frame(ctx, z, pr, accent ? SET_ACCENT : CK_DATE_COL);
     char txt[24] = "CHECK UPDATES";
-    if (setUpdState == 1) {                             // "CHECKING" и бегущие точки
-      const int dots = (int)((millis() - setUpdT) / 300) % 4;
-      snprintf(txt, sizeof txt, "CHECKING%.*s", dots, "...");
-    } else if (setUpdState == 2) {
-      strcpy(txt, "NO WI-FI YET");
+    const int dots = (int)(millis() / 300) % 4;
+    switch (st) {
+      case OTA_NO_CONFIG:  strcpy(txt, "NO WI-FI SETUP"); break;
+      case OTA_CONNECTING: snprintf(txt, sizeof txt, "WI-FI%.*s", dots, "..."); break;
+      case OTA_NO_WIFI:    strcpy(txt, "WI-FI NOT FOUND"); break;
+      case OTA_READY:      snprintf(txt, sizeof txt, "%s", ota_ip()); break;      // адрес — он же виден в Arduino IDE
+      case OTA_FAILED:     strcpy(txt, "UPLOAD FAILED"); break;
+      case OTA_UPDATING: {                                // полоска прогресса внутри кнопки
+        const int w = (z.x2 - z.x1 - 12) * ota_progress() / 100;
+        if (w > 0) set_fill(ctx, z.x1 + 6, z.y1 + 6, z.x1 + 6 + w, z.y2 - 9, 0x6A3048);
+        snprintf(txt, sizeof txt, "UPDATING %d%%", ota_progress());
+        break;
+      }
+      default: break;
     }
-    ck_small_text(ctx, txt, 233, (z.y1 + z.y2) / 2 - 9 + (pr ? 3 : 0), 3, setUpdState == 2 ? SET_ACCENT : CK_TIME_COL);
+    ck_small_text(ctx, txt, 233, (z.y1 + z.y2) / 2 - 9 + (pr ? 3 : 0), 3, accent ? SET_ACCENT : CK_TIME_COL);
   }
   set_pat(ctx, SET_CROSS, 233, (SET_ZONE[SB_CLOSE].y1 + SET_ZONE[SB_CLOSE].y2) / 2 + (set_pressed(SB_CLOSE) ? 3 : 0), 5,
           set_pressed(SB_CLOSE) ? SET_ACCENT : CK_DATE_COL);
@@ -1791,18 +1803,27 @@ static void curtain_start(bool up) {
   curTimer = lv_timer_create(curtain_tick, CUR_FRAME_MS, NULL);
 }
 
-static void settings_tick(lv_timer_t *) {
-  if (setUpdState == 1 && millis() - setUpdT > 1800) { setUpdState = 2; setUpdT = millis(); }
-  else if (setUpdState == 2 && millis() - setUpdT > 2500) setUpdState = 0;
-  if (!setUpdState) { lv_timer_del(setTimer); setTimer = nullptr; }
-  hal_no_sleep_for(400);
-  lv_obj_invalidate_area(setDraw, &SET_ZONE[SB_UPDATE]);
+// Пока Wi-Fi включён: экран не гаснет (иначе плата уснёт и не примет прошивку), кнопка показывает состояние.
+// Началась загрузка из Arduino IDE — показываем настройки с полоской прогресса, где бы ни были.
+static void ota_watch(lv_timer_t *) {
+  static OtaState last = OTA_OFF;
+  static int lastP = -1;
+  const OtaState st = ota_state();
+  if (st == OTA_UPDATING && lv_scr_act() != setScr) {
+    if (curTimer) { lv_timer_del(curTimer); curTimer = nullptr; curY = -1; }
+    lv_scr_load(setScr);
+  }
+  const bool busy = st == OTA_CONNECTING || st == OTA_READY || st == OTA_UPDATING || st == OTA_FAILED;
+  if (busy != otaAwake) { otaAwake = busy; hal_set_keep_awake(busy); }
+  if (st != last || st == OTA_CONNECTING || (st == OTA_UPDATING && ota_progress() != lastP))
+    lv_obj_invalidate_area(setDraw, &SET_ZONE[SB_UPDATE]);
+  last = st;
+  lastP = ota_progress();
+  if (st == OTA_OFF) { lv_timer_del(otaTimer); otaTimer = nullptr; }
 }
 
 static void settings_close() {
-  if (setTimer) { lv_timer_del(setTimer); setTimer = nullptr; }
-  setUpdState = 0;
-  if (lv_scr_act() != setScr || curTimer) return;
+  if (lv_scr_act() != setScr || curTimer || ota_state() == OTA_UPDATING) return;
   curtain_start(true);                               // комната включается уже под волной (её почти не рисуем)
   lv_scr_load(mainScr);
 }
@@ -1829,12 +1850,10 @@ static void settings_btn_cb(lv_event_t *e) {
       break;
     }
     case SB_UPDATE:
-      // TODO: здесь будет проверка обновления по Wi-Fi (OTA); пока — честное "нет Wi-Fi"
-      if (setUpdState == 0) {
-        setUpdState = 1;
-        setUpdT = millis();
-        if (!setTimer) setTimer = lv_timer_create(settings_tick, 100, NULL);
-      }
+      // Wi-Fi для обновления: включить; если уже включён — выключить
+      if (ota_state() == OTA_CONNECTING || ota_state() == OTA_READY || ota_state() == OTA_FAILED) ota_stop();
+      else if (ota_state() != OTA_UPDATING) ota_start();
+      if (!otaTimer) otaTimer = lv_timer_create(ota_watch, 250, NULL);
       break;
     case SB_CLOSE: settings_close(); return;
   }
