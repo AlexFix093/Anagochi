@@ -98,6 +98,7 @@ static void bars_update(float a, float b, float c) {
   bars_render();
 }
 static lv_obj_t *lblBubble, *lblZzz, *lblBattery;
+static lv_obj_t *curtain = nullptr;              // волна перехода в настройки
 static lv_obj_t *mainScr, *aodScr, *aodBox;     // aodBox — пиксельные часы (рисует код, см. clock_draw_cb)
 static lv_obj_t *sleepBox;                // сцена сна на зарядке (рисует код, см. sleep_draw_cb)   // экран "часы" в режиме ожидания
 static bool aodOn = false;
@@ -1270,6 +1271,7 @@ void ui_init(Pet *p) {
 
   lv_timer_create(blink_cb, 3000, NULL);
   start_idle_bounce();
+  lv_obj_move_foreground(curtain);                  // волна перехода — поверх всего (до первой отрисовки, бесплатно)
   ui_update(hal_now());
 }
 
@@ -1715,6 +1717,80 @@ static void settings_change_time(int dh, int dm) {
   aodLastMin = -1;
 }
 
+// ---- Переход в настройки: тёмная пиксельная волна ----
+// Открытие: волна стекает сверху и закрывает комнату, под ней сразу появляется экран настроек.
+// Закрытие: под волной включается комната, и волна уходит вверх, открывая её.
+// За кадр перерисовывается только полоска у края волны, поэтому плавно даже на 24 к/с
+// (сдвиг целого экрана перерисовывал бы все 466×466 точек каждый кадр — отсюда были рывки).
+#define CUR_FRAMES 10                                // кадров на переход при 24 к/с (~0.4 с)
+#define CUR_FRAME_MS 42
+static int   curY = -1;                              // средняя линия края волны (-1 — волны нет)
+static float curPhase = 0;
+static int   curFrame = 0;
+static bool  curUp = false;                          // true — волна уходит вверх (закрытие)
+static lv_timer_t *curTimer = nullptr;
+
+static void curtain_draw_cb(lv_event_t *e) {
+  if (curY < 0) return;
+  lv_draw_ctx_t *ctx = lv_event_get_draw_ctx(e);
+  lv_draw_rect_dsc_t d;
+  lv_draw_rect_dsc_init(&d);
+  d.bg_color = C_BG;
+  if (curY - WAVE_A > 0) {
+    lv_area_t a = { 0, 0, SCR_H - 1, (lv_coord_t)(curY - WAVE_A - 1) };
+    lv_draw_rect(ctx, &d, &a);
+  }
+  for (int x = 0; x < SCR_H; x += WAVE_STEP) {       // край — столбики-ступеньки, как у волны пробуждения
+    const float y = curY + WAVE_A * sinf((x / WAVE_LEN) * 2 * 3.14159f + curPhase);
+    const int yy = ((int)y / WAVE_STEP) * WAVE_STEP;
+    if (yy <= curY - WAVE_A) continue;
+    lv_area_t c = { (lv_coord_t)x, (lv_coord_t)LV_MAX(0, curY - WAVE_A), (lv_coord_t)(x + WAVE_STEP - 1), (lv_coord_t)yy };
+    lv_draw_rect(ctx, &d, &c);
+  }
+}
+
+// Там, где волна закрывает всё, LVGL не рисует комнату под ней
+static void curtain_cover_cb(lv_event_t *e) {
+  const lv_area_t *a = lv_event_get_cover_area(e);
+  lv_event_set_cover_res(e, (curY >= 0 && a->y2 < curY - WAVE_A) ? LV_COVER_RES_COVER : LV_COVER_RES_NOT_COVER);
+}
+
+static void curtain_set(int y) {
+  const int lo = LV_MIN(y, curY), hi = LV_MAX(y, curY);
+  curY = y;
+  lv_area_t a = { 0, (lv_coord_t)LV_MAX(0, lo - WAVE_A - WAVE_STEP), SCR_H - 1, (lv_coord_t)LV_MIN(SCR_H - 1, hi + WAVE_A + WAVE_STEP) };
+  if (a.y1 <= a.y2) lv_obj_invalidate_area(curtain, &a);
+}
+
+static void curtain_tick(lv_timer_t *) {
+  curFrame++;
+  curPhase += 0.9f;
+  const float k = (1 - cosf(3.14159f * curFrame / CUR_FRAMES)) / 2;   // плавно разгоняется и тормозит
+  const int full = SCR_H + 2 * WAVE_A;
+  curtain_set(curUp ? (int)(full * (1 - k)) - WAVE_A : (int)(full * k) - WAVE_A);
+  hal_no_sleep_for(200);
+  if (curFrame < CUR_FRAMES) return;
+  lv_timer_del(curTimer);
+  curTimer = nullptr;
+  curY = -1;                                         // волна уже за краем: прятать объект не нужно (это перерисовало бы весь экран)
+  lv_obj_clear_flag(curtain, LV_OBJ_FLAG_CLICKABLE);
+  if (!curUp && lv_scr_act() == mainScr) {           // комната закрыта — показываем настройки
+    lv_obj_invalidate(setDraw);
+    lv_scr_load(setScr);
+  }
+}
+
+static void curtain_start(bool up) {
+  if (curTimer) return;
+  curUp = up;
+  curFrame = 0;
+  curY = up ? SCR_H + WAVE_A : -WAVE_A;
+  lv_obj_add_flag(curtain, LV_OBJ_FLAG_CLICKABLE);    // пока идёт — ловит касания, чтобы не нажать яйцо
+  if ((uint32_t)lv_obj_get_index(curtain) + 1 != lv_obj_get_child_cnt(mainScr)) lv_obj_move_foreground(curtain);   // на всякий случай
+  if (up) lv_obj_invalidate(curtain);                // закрытие: экран сразу целиком под волной
+  curTimer = lv_timer_create(curtain_tick, CUR_FRAME_MS, NULL);
+}
+
 static void settings_tick(lv_timer_t *) {
   if (setUpdState == 1 && millis() - setUpdT > 1800) { setUpdState = 2; setUpdT = millis(); }
   else if (setUpdState == 2 && millis() - setUpdT > 2500) setUpdState = 0;
@@ -1726,7 +1802,9 @@ static void settings_tick(lv_timer_t *) {
 static void settings_close() {
   if (setTimer) { lv_timer_del(setTimer); setTimer = nullptr; }
   setUpdState = 0;
-  lv_scr_load_anim(mainScr, LV_SCR_LOAD_ANIM_MOVE_TOP, 250, 0, false);
+  if (lv_scr_act() != setScr || curTimer) return;
+  curtain_start(true);                               // комната включается уже под волной (её почти не рисуем)
+  lv_scr_load(mainScr);
 }
 
 static void settings_btn_cb(lv_event_t *e) {
@@ -1770,11 +1848,10 @@ static void settings_gesture_cb(lv_event_t *) {
 
 // свайп двумя пальцами сверху вниз на главном экране (ловит hal по двум точкам тача)
 static void settings_open() {
-  if (lv_scr_act() != mainScr || lv_disp_get_default()->scr_to_load) return;
+  if (lv_scr_act() != mainScr || curTimer) return;
   if (popLayer && !lv_obj_has_flag(popLayer, LV_OBJ_FLAG_HIDDEN)) return;   // открыто окно состояния
-  lv_obj_invalidate(setDraw);
   haptics_play(HAP_TICK);
-  lv_scr_load_anim(setScr, LV_SCR_LOAD_ANIM_MOVE_BOTTOM, 250, 0, false);
+  curtain_start(false);
 }
 
 static void settings_init() {
@@ -1796,6 +1873,12 @@ static void settings_init() {
     setBtn[b] = o;
   }
   lv_obj_add_event_cb(setScr, settings_gesture_cb, LV_EVENT_GESTURE, NULL);
+  curtain = lv_obj_create(mainScr);                  // волна перехода — поверх всего на главном экране
+  lv_obj_remove_style_all(curtain);
+  lv_obj_set_size(curtain, SCR_H, SCR_H);
+  lv_obj_clear_flag(curtain, LV_OBJ_FLAG_CLICKABLE); // пустой, пока волны нет (рисует только во время перехода)
+  lv_obj_add_event_cb(curtain, curtain_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
+  lv_obj_add_event_cb(curtain, curtain_cover_cb, LV_EVENT_COVER_CHECK, NULL);
   hal_set_two_finger_swipe_cb(settings_open);
 }
 
