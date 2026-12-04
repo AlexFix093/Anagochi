@@ -99,7 +99,7 @@ static void bars_update(float a, float b, float c) {
 }
 static lv_obj_t *lblBubble, *lblZzz, *lblBattery;
 static lv_obj_t *mainScr, *aodScr, *aodBox, *aodTime, *aodDate, *aodHint;
-static lv_obj_t *sleepBox, *sleepImg;     // анимация сна на зарядке (art/sleep)   // экран "часы" в режиме ожидания
+static lv_obj_t *sleepBox;                // сцена сна на зарядке (рисует код, см. sleep_draw_cb)   // экран "часы" в режиме ожидания
 static bool aodOn = false;
 static lv_obj_t *body, *eyeL, *eyeR, *mouth, *cheekL, *cheekR;
 static lv_obj_t *eggImg;   // спрайт яйца (art/egg)
@@ -562,6 +562,7 @@ static lv_obj_t *make_image_button(int x, int y, const lv_img_dsc_t *img, Action
 }
 
 static void sleep_init();
+static void sleep_draw_cb(lv_event_t *e);
 static void aod_touch_cb(lv_event_t *e);
 
 // ---- плавное пробуждение через яркость экрана ----
@@ -1258,11 +1259,10 @@ void ui_init(Pet *p) {
   // Сон на зарядке: кадры 96×96 арта (288×288 точек) по центру
   sleepBox = lv_obj_create(aodScr);
   lv_obj_remove_style_all(sleepBox);
-  lv_obj_set_size(sleepBox, 96 * 3, 96 * 3);
-  lv_obj_center(sleepBox);
+  lv_obj_set_size(sleepBox, SCR_H, SCR_H);
+  lv_obj_set_pos(sleepBox, 0, 0);
   lv_obj_clear_flag(sleepBox, LV_OBJ_FLAG_CLICKABLE);
-  sleepImg = lv_img_create(sleepBox);
-  lv_obj_clear_flag(sleepImg, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_event_cb(sleepBox, sleep_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
   lv_obj_add_flag(sleepBox, LV_OBJ_FLAG_HIDDEN);
   sleep_init();
   // Экран ожидания: свайп — "сон / часы", удержание пальца — разбудить
@@ -1287,46 +1287,150 @@ void ui_init(Pet *p) {
 }
 
 // ---- сон на зарядке ----
-#define SLEEP_FPS 6
-static lv_img_dsc_t *sleepFrames = nullptr;
-static int  sleepCount = 0, sleepPos = 0;       // позиция в цикле 1..N..1 (вперёд, потом назад)
+// ---- Сон на зарядке: спящее личико ----
+// Сцена собирается кодом из маленьких рисунков (1 единица = 6 точек экрана = 2 пикселя арта):
+// личико дышит, на выдохе приоткрывает ротик, у ротика надувается пузырь, над головой всплывают сны
+// (zZ, сердечко, z z Z, звёздочка — по очереди), вокруг мерцают звёзды. Цикл 12 с, 8 кадров/с.
+// Перерисовывается только область личика и крошечные звёзды; картинок во флеше нет.
+#define SLEEP_FPS 8
+#define SL_PX 6                                   // точек на единицу рисунка
+#define SL_LOWER 2                                // всё чуть ниже центра (в единицах)
+#define SL_X0 (233 - (int)(19.5f * SL_PX))        // где единица (0,0) — центр личика в центре экрана
+#define SL_Y0 (233 - (int)(21.5f * SL_PX) + SL_LOWER * SL_PX)
+static int  sleepCount = 1;                       // 1 — сон есть (0 — только часы)
+static uint32_t sleepT = 0;                       // тик сцены
 static lv_timer_t *sleepTimer = nullptr;
-static bool sleepMode = false;                  // в режиме ожидания: true — сон, false — часы
-static uint32_t lastGesture = 0;          // когда был последний свайп (мс)
+static bool sleepMode = false;                    // в режиме ожидания: true — сон, false — часы
+static uint32_t lastGesture = 0;                  // когда был последний свайп (мс)
 
-static void sleep_init() {
-#ifdef HAVE_ANIM_SLEEP
-  sleepFrames = (lv_img_dsc_t *)calloc(anim_sleep.count, sizeof(lv_img_dsc_t));
-  if (sleepFrames) sleepCount = expand_anim(&anim_sleep, sleepFrames);
-  if (anim_sleep.mono) {                      // одноцветная — красим её цветом из рисунка
-    lv_obj_set_style_img_recolor(sleepImg, lv_color_hex(anim_sleep.color), 0);
-    lv_obj_set_style_img_recolor_opa(sleepImg, LV_OPA_COVER, 0);
+static const char *const SL_EYE[] = { "##........##", "###......###", ".###....###.", "..########..", "...######...", nullptr };
+static const char *const SL_EYE_SQ[] = { "............", "#..........#", "###......###", ".##########.", "...######...", nullptr };
+static const char *const SL_CHEEK[] = { ".#####.", "##...##", "#.....#", "##...##", ".#####.", nullptr };
+static const char *const SL_CHEEK_FILL[] = { ".......", "..###..", ".#####.", "..###..", nullptr };
+static const char *const SL_MOUTH[] = { ".###.", "#...#", nullptr };
+static const char *const SL_MOUTH_O[] = { ".###.", "#...#", ".###.", nullptr };
+static const char *const SL_LASH_L[] = { "#.", ".#", nullptr };
+static const char *const SL_LASH_R[] = { ".#", "#.", nullptr };
+static const char *const SL_Z_BIG[] = { "########", "########", ".....##.", "....##..", "...##...", "..##....", ".##.....", "########", "########", nullptr };
+static const char *const SL_Z_SMALL[] = { "#####", "#####", "..##.", ".##..", "#####", "#####", nullptr };
+static const char *const SL_Z_TINY[] = { "###", ".#.", "###", nullptr };
+static const char *const SL_HEART[] = { ".##.##.", "#######", "#######", ".#####.", "..###..", "...#...", nullptr };
+static const char *const SL_STAR[] = { "...#...", "..###..", "#######", ".#####.", ".##.##.", "##...##", nullptr };
+static const char *const SL_BUB1[] = { ".#.", "#.#", ".#.", nullptr };
+static const char *const SL_BUB2[] = { ".##.", "#..#", "#..#", ".##.", nullptr };
+static const char *const SL_BUB3[] = { ".###.", "#...#", "#...#", "#...#", ".###.", nullptr };
+static const char *const SL_POP[] = { "#.#", "...", "#.#", nullptr };
+static const int16_t SL_SKY[][2] = { { -150, -120 }, { 140, -140 }, { -185, 10 }, { 190, 40 },
+                                     { -120, 150 }, { 110, 160 }, { -40, -185 }, { 60, -175 } };
+#define SL_WHITE  0xFFFFFF
+#define SL_PINK   0xFF9EB5
+#define SL_YELLOW 0xFFE08A
+#define SL_BUBBLE 0xC8E8FF
+
+static void sl_stamp(lv_draw_ctx_t *ctx, const lv_area_t &o, const char *const *pat, int ux, int uy, uint32_t col) {
+  lv_draw_rect_dsc_t d;
+  lv_draw_rect_dsc_init(&d);
+  d.bg_color = lv_color_hex(col);
+  for (int j = 0; pat[j]; j++) {
+    const char *row = pat[j];
+    for (int i = 0; row[i];) {
+      if (row[i] != '#') { i++; continue; }
+      int k = i;
+      while (row[k] == '#') k++;                  // подряд идущие клетки — одним прямоугольником
+      lv_area_t a = { (lv_coord_t)(o.x1 + SL_X0 + (ux + i) * SL_PX), (lv_coord_t)(o.y1 + SL_Y0 + (uy + j) * SL_PX),
+                      (lv_coord_t)(o.x1 + SL_X0 + (ux + k) * SL_PX - 1), (lv_coord_t)(o.y1 + SL_Y0 + (uy + j + 1) * SL_PX - 1) };
+      lv_draw_rect(ctx, &d, &a);
+      i = k;
+    }
   }
-#endif
 }
 
-static void sleep_show(int i) {
-#ifdef HAVE_ANIM_SLEEP
-  const AnimFrame &f = anim_sleep.frames[i];
-  lv_img_set_src(sleepImg, &sleepFrames[i]);
-  lv_obj_set_pos(sleepImg, f.ox, f.oy);       // положение внутри холста 96×96 (×3)
-#endif
+static void sleep_draw_cb(lv_event_t *e) {
+  lv_draw_ctx_t *ctx = lv_event_get_draw_ctx(e);
+  lv_area_t o;
+  lv_obj_get_coords(sleepBox, &o);
+  const int t = (int)(sleepT % 96), cyc = t / 24, k = t % 24;
+  // звёзды вокруг: каждая мигает в своём ритме, иногда вспыхивает "плюсиком"
+  lv_draw_rect_dsc_t d;
+  lv_draw_rect_dsc_init(&d);
+  for (int i = 0; i < 8; i++) {
+    const int ph = (t + i * 5) % 16;
+    const int x = o.x1 + 233 + SL_SKY[i][0], y = o.y1 + 233 + SL_SKY[i][1];
+    if (ph < 10) {
+      d.bg_color = lv_color_hex(0x9696AA);
+      lv_area_t a = { (lv_coord_t)x, (lv_coord_t)y, (lv_coord_t)(x + 2), (lv_coord_t)(y + 2) };
+      lv_draw_rect(ctx, &d, &a);
+    } else if (ph < 13) {
+      d.bg_color = lv_color_hex(i % 2 ? SL_YELLOW : SL_WHITE);
+      lv_area_t h = { (lv_coord_t)(x - 3), (lv_coord_t)y, (lv_coord_t)(x + 5), (lv_coord_t)(y + 2) };
+      lv_area_t v = { (lv_coord_t)x, (lv_coord_t)(y - 3), (lv_coord_t)(x + 2), (lv_coord_t)(y + 5) };
+      lv_draw_rect(ctx, &d, &h);
+      lv_draw_rect(ctx, &d, &v);
+    }
+  }
+  // личико: на выдохе на единицу ниже
+  const int b = (k >= 6 && k < 18) ? 1 : 0;
+  const bool twitch = cyc == 2 && (k == 3 || k == 4);        // раз в 12 с зажмуривается во сне
+  sl_stamp(ctx, o, twitch ? SL_EYE_SQ : SL_EYE, 3, 16 + b, SL_WHITE);
+  sl_stamp(ctx, o, SL_EYE, 24, 16 + b, SL_WHITE);
+  sl_stamp(ctx, o, SL_LASH_L, 1, 15 + b, SL_WHITE);
+  sl_stamp(ctx, o, SL_LASH_R, 36, 15 + b, SL_WHITE);
+  sl_stamp(ctx, o, SL_CHEEK_FILL, 0, 21 + b, SL_PINK);
+  sl_stamp(ctx, o, SL_CHEEK_FILL, 32, 21 + b, SL_PINK);
+  sl_stamp(ctx, o, SL_CHEEK, 0, 21 + b, SL_WHITE);
+  sl_stamp(ctx, o, SL_CHEEK, 32, 21 + b, SL_WHITE);
+  sl_stamp(ctx, o, (k >= 9 && k < 15) ? SL_MOUTH_O : SL_MOUTH, 18, 21 + b, SL_WHITE);
+  // пузырь у ротика: растёт на вдохе, сдувается на выдохе; в цикле со звёздочкой — лопается
+  static const int8_t BUB[24] = { 0, 1, 1, 2, 2, 3, 3, 3, 2, 2, 2, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+  int size = BUB[k];
+  if (cyc == 3 && (k == 6 || k == 7)) { sl_stamp(ctx, o, SL_POP, 24, 23 + b, SL_BUBBLE); size = 0; }
+  if (size) sl_stamp(ctx, o, size == 1 ? SL_BUB1 : size == 2 ? SL_BUB2 : SL_BUB3, 23, 22 + b, SL_BUBBLE);
+  // сны над правым глазом: всплывают и покачиваются
+  const int sway = (int)lroundf(sinf(k * 0.6f));
+  switch (cyc) {
+    case 0:   // zZ
+      if (k >= 2 && k < 20) sl_stamp(ctx, o, SL_Z_SMALL, 26 + sway, 6 - LV_MIN(2, (k - 2) / 6), SL_WHITE);
+      if (k >= 6 && k < 22) sl_stamp(ctx, o, SL_Z_BIG, 33, -LV_MIN(2, (k - 6) / 6), SL_WHITE);
+      break;
+    case 1:   // сердечко (в конце мигает)
+      if (k >= 2 && k < 22 && (k < 19 || k % 2)) sl_stamp(ctx, o, SL_HEART, 29 + sway, 7 - (k - 2) / 3, SL_PINK);
+      break;
+    case 2:   // z z Z
+      if (k >= 2 && k < 18) sl_stamp(ctx, o, SL_Z_TINY, 26, 9 - (k - 2) / 5, SL_WHITE);
+      if (k >= 5 && k < 20) sl_stamp(ctx, o, SL_Z_SMALL, 30 + sway, 5 - (k - 5) / 5, SL_WHITE);
+      if (k >= 8 && k < 22) sl_stamp(ctx, o, SL_Z_BIG, 35, -(k - 8) / 5, SL_WHITE);
+      break;
+    default:  // звёздочка (мерцает)
+      if (k >= 2 && k < 22) sl_stamp(ctx, o, SL_STAR, 29 + sway, 7 - (k - 2) / 3, (k / 2) % 3 ? SL_YELLOW : SL_WHITE);
+      break;
+  }
 }
 
+static void sleep_invalidate() {
+  lv_area_t o;
+  lv_obj_get_coords(sleepBox, &o);
+  // личико и сны: единицы x -1..45, y -5..28
+  lv_area_t a = { (lv_coord_t)(o.x1 + SL_X0 - SL_PX), (lv_coord_t)(o.y1 + SL_Y0 - 5 * SL_PX),
+                  (lv_coord_t)(o.x1 + SL_X0 + 45 * SL_PX), (lv_coord_t)(o.y1 + SL_Y0 + 28 * SL_PX) };
+  lv_obj_invalidate_area(sleepBox, &a);
+  for (int i = 0; i < 8; i++) {                     // звёзды — по крошечному квадратику
+    const int x = o.x1 + 233 + SL_SKY[i][0], y = o.y1 + 233 + SL_SKY[i][1];
+    lv_area_t s = { (lv_coord_t)(x - 3), (lv_coord_t)(y - 3), (lv_coord_t)(x + 5), (lv_coord_t)(y + 5) };
+    lv_obj_invalidate_area(sleepBox, &s);
+  }
+}
+
+static void sleep_init() {}
+static void sleep_show(int) { sleepT = 0; lv_obj_invalidate(sleepBox); }
 static void sleep_tick(lv_timer_t *) {
-  if (!sleepCount) return;
-  // 0,1,…,N-1, N-2,…,1, снова 0 — вперёд и сразу назад
-  const int cycle = sleepCount > 1 ? 2 * sleepCount - 2 : 1;
-  sleepPos = (sleepPos + 1) % cycle;
-  sleep_show(sleepPos < sleepCount ? sleepPos : cycle - sleepPos);
+  sleepT++;
+  sleep_invalidate();
 }
-
 static void aod_mode(bool sleep) {
   sleepMode = sleep && sleepCount > 0;
   if (sleepMode) {
     lv_obj_add_flag(aodBox, LV_OBJ_FLAG_HIDDEN);
     lv_obj_clear_flag(sleepBox, LV_OBJ_FLAG_HIDDEN);
-    sleepPos = 0;
     sleep_show(0);
     if (!sleepTimer) sleepTimer = lv_timer_create(sleep_tick, 1000 / SLEEP_FPS, NULL);
   } else {
@@ -1397,7 +1501,7 @@ static void aod_update(uint32_t now) {
   lv_label_set_text_fmt(aodDate, "%s, %d %s", WD[tmv.tm_wday], tmv.tm_mday, MO[tmv.tm_mon]);
   // Каждую минуту чуть сдвигаем часы, чтобы AMOLED не "выгорал" от неподвижной картинки
   lv_obj_align(aodBox, LV_ALIGN_CENTER, (int)random(-14, 15), (int)random(-14, 15));
-  lv_obj_align(sleepBox, LV_ALIGN_CENTER, (int)random(-12, 13), (int)random(-12, 13));   // и картинку сна
+  lv_obj_set_pos(sleepBox, (int)random(-12, 13), (int)random(-12, 13));   // и сцену сна
 }
 
 void ui_set_aod(bool on) {

@@ -279,8 +279,8 @@ ANIMS = [("egg/rock",        "anim_wobble", False, ("canvas", 12)),  # пока�
          ("bg/fx_steam",     "anim_fx_steam",   False, ("canvas", 0)),
          ("bg/fx_garland",   "anim_fx_garland", False, ("canvas", 0)),
          ("bg/fx_lantern",   "anim_fx_lantern", False, ("canvas", 0)),
-         ("bg/fx_star",      "anim_fx_star",    False, ("canvas", 0)),
-         ("sleep",           "anim_sleep",  False, ("canvas", 0))]    # сон на зарядке, холст 96×96
+         ("bg/fx_star",      "anim_fx_star",    False, ("canvas", 0))]
+# сон на зарядке рисуется кодом (ui.cpp, sleep_draw_cb); прежние кадры — art/archive/sleep_user_v1
 ANIM_REF = "egg/egg_idle_0.png"     # кадр "стоит ровно": к нему привязывается точка опоры
 
 
