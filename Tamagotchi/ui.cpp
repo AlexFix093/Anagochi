@@ -98,7 +98,7 @@ static void bars_update(float a, float b, float c) {
   bars_render();
 }
 static lv_obj_t *lblBubble, *lblZzz, *lblBattery;
-static lv_obj_t *mainScr, *aodScr, *aodBox, *aodTime, *aodDate, *aodHint;
+static lv_obj_t *mainScr, *aodScr, *aodBox;     // aodBox — пиксельные часы (рисует код, см. clock_draw_cb)
 static lv_obj_t *sleepBox;                // сцена сна на зарядке (рисует код, см. sleep_draw_cb)   // экран "часы" в режиме ожидания
 static bool aodOn = false;
 static lv_obj_t *body, *eyeL, *eyeR, *mouth, *cheekL, *cheekR;
@@ -563,6 +563,7 @@ static lv_obj_t *make_image_button(int x, int y, const lv_img_dsc_t *img, Action
 
 static void sleep_init();
 static void sleep_draw_cb(lv_event_t *e);
+static void clock_draw_cb(lv_event_t *e);
 static void aod_touch_cb(lv_event_t *e);
 
 // ---- плавное пробуждение через яркость экрана ----
@@ -1232,29 +1233,13 @@ void ui_init(Pet *p) {
   aodScr = lv_obj_create(NULL);
   lv_obj_set_style_bg_color(aodScr, C_BG, 0);
   lv_obj_clear_flag(aodScr, LV_OBJ_FLAG_SCROLLABLE);
-  // Колонка по размеру содержимого: её центр = центр экрана (плюс небольшой сдвиг против выгорания)
+  // Пиксельные часы на весь экран (рисует clock_draw_cb); сдвиг против выгорания — lv_obj_set_pos
   aodBox = lv_obj_create(aodScr);
   lv_obj_remove_style_all(aodBox);
-  lv_obj_set_size(aodBox, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-  lv_obj_set_flex_flow(aodBox, LV_FLEX_FLOW_COLUMN);
-  lv_obj_set_flex_align(aodBox, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-  lv_obj_set_style_pad_row(aodBox, 6, 0);
-  lv_obj_center(aodBox);
-  aodTime = lv_label_create(aodBox);
-  lv_obj_set_style_text_font(aodTime, &lv_font_montserrat_48, 0);
-  lv_obj_set_style_text_color(aodTime, lv_color_hex(0xD8D8E0), 0);
-  aodDate = lv_label_create(aodBox);
-  lv_obj_set_style_text_font(aodDate, &lv_font_montserrat_20, 0);
-  lv_obj_set_style_text_color(aodDate, lv_color_hex(0x8A8A9A), 0);
-#if 1
-  aodHint = lv_label_create(aodBox);
-  lv_label_set_text(aodHint, WAKE_HOLD_MS > 0 ? (SHAKE_TO_WAKE ? "hold or shake to wake" : "hold to wake")
-                                              : (SHAKE_TO_WAKE ? "tap or shake to wake" : "tap to wake"));
-  // (на зарядке вместо часов — анимация сна; свайп переключает)
-  lv_obj_set_style_text_font(aodHint, &lv_font_montserrat_14, 0);
-  lv_obj_set_style_text_color(aodHint, lv_color_hex(0x5A5A6A), 0);
-  lv_obj_set_style_pad_top(aodHint, 12, 0);
-#endif
+  lv_obj_set_size(aodBox, SCR_H, SCR_H);
+  lv_obj_set_pos(aodBox, 0, 0);
+  lv_obj_clear_flag(aodBox, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_event_cb(aodBox, clock_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
 
   // Сон на зарядке: кадры 96×96 арта (288×288 точек) по центру
   sleepBox = lv_obj_create(aodScr);
@@ -1488,19 +1473,139 @@ static void aod_touch_cb(lv_event_t *e) {
 #endif
 }
 
+// ---- Пиксельные часы экрана ожидания ----
+// Свой маленький пиксельный шрифт: цифры часов 5×7 (клетка 10 точек) с тёмной "тенью",
+// дата и подсказка — шрифт 3×5 (клетки 4 и 3 точки), между днём недели и числом — розовое сердечко.
+// Перерисовка раз в минуту, картинок во флеше нет.
+#define CK_TIME_U 10
+#define CK_DATE_U 4
+#define CK_HINT_U 3
+#define CK_TIME_COL   0xD8D8E0
+#define CK_SHADOW_COL 0x2E2E40
+#define CK_DATE_COL   0x9A9AAE
+#define CK_HINT_COL   0x55556A
+#define CK_HEART_COL  0xFF9EB5
+static char clockTime[8] = "00:00", clockDate[24] = "";
+
+static const char *const CK_BIG[11][7] = {
+  { ".###.", "##.##", "##.##", "##.##", "##.##", "##.##", ".###." },   // 0
+  { "..##.", ".###.", "..##.", "..##.", "..##.", "..##.", ".####" },   // 1
+  { ".###.", "##.##", "...##", "..##.", ".##..", "##...", "#####" },   // 2
+  { "####.", "...##", "...##", ".###.", "...##", "...##", "####." },   // 3
+  { "##.##", "##.##", "##.##", "#####", "...##", "...##", "...##" },   // 4
+  { "#####", "##...", "####.", "...##", "...##", "##.##", ".###." },   // 5
+  { ".###.", "##...", "##...", "####.", "##.##", "##.##", ".###." },   // 6
+  { "#####", "...##", "..##.", "..##.", ".##..", ".##..", ".##.." },   // 7
+  { ".###.", "##.##", "##.##", ".###.", "##.##", "##.##", ".###." },   // 8
+  { ".###.", "##.##", "##.##", ".####", "...##", "...##", ".###." },   // 9
+  { "..", "##", "##", "..", "##", "##", ".." },                        // :
+};
+
+struct CkGlyph { char c; const char *r[5]; };
+static const CkGlyph CK_SMALL[] = {
+  { '0', { "###", "#.#", "#.#", "#.#", "###" } }, { '1', { ".#.", "##.", ".#.", ".#.", "###" } },
+  { '2', { "##.", "..#", ".#.", "#..", "###" } }, { '3', { "##.", "..#", ".#.", "..#", "##." } },
+  { '4', { "#.#", "#.#", "###", "..#", "..#" } }, { '5', { "###", "#..", "##.", "..#", "##." } },
+  { '6', { ".##", "#..", "###", "#.#", "###" } }, { '7', { "###", "..#", ".#.", ".#.", ".#." } },
+  { '8', { "###", "#.#", "###", "#.#", "###" } }, { '9', { "###", "#.#", "###", "..#", "##." } },
+  { 'A', { ".#.", "#.#", "###", "#.#", "#.#" } }, { 'B', { "##.", "#.#", "##.", "#.#", "##." } },
+  { 'C', { ".##", "#..", "#..", "#..", ".##" } }, { 'D', { "##.", "#.#", "#.#", "#.#", "##." } },
+  { 'E', { "###", "#..", "##.", "#..", "###" } }, { 'F', { "###", "#..", "##.", "#..", "#.." } },
+  { 'G', { ".##", "#..", "#.#", "#.#", ".##" } }, { 'H', { "#.#", "#.#", "###", "#.#", "#.#" } },
+  { 'I', { "###", ".#.", ".#.", ".#.", "###" } }, { 'J', { "..#", "..#", "..#", "#.#", ".#." } },
+  { 'K', { "#.#", "#.#", "##.", "#.#", "#.#" } }, { 'L', { "#..", "#..", "#..", "#..", "###" } },
+  { 'M', { "#...#", "##.##", "#.#.#", "#...#", "#...#" } }, { 'N', { "#..#", "##.#", "#.##", "#..#", "#..#" } },
+  { 'O', { ".#.", "#.#", "#.#", "#.#", ".#." } }, { 'P', { "##.", "#.#", "##.", "#..", "#.." } },
+  { 'R', { "##.", "#.#", "##.", "#.#", "#.#" } }, { 'S', { ".##", "#..", ".#.", "..#", "##." } },
+  { 'T', { "###", ".#.", ".#.", ".#.", ".#." } }, { 'U', { "#.#", "#.#", "#.#", "#.#", "###" } },
+  { 'V', { "#.#", "#.#", "#.#", "#.#", ".#." } }, { 'W', { "#...#", "#...#", "#.#.#", "##.##", "#...#" } },
+  { 'Y', { "#.#", "#.#", ".#.", ".#.", ".#." } },
+  { '*', { ".#.#.", "#####", "#####", ".###.", "..#.." } },          // сердечко
+};
+
+static const char *const *ck_small(char c) {
+  for (const CkGlyph &g : CK_SMALL) if (g.c == c) return g.r;
+  return nullptr;                                     // пробел и неизвестные — пусто
+}
+
+// рисует рисунок из клеток size×size; подряд идущие клетки строки — одним прямоугольником
+static void ck_cells(lv_draw_ctx_t *ctx, const char *const *rows, int n, int x, int y, int u, uint32_t col) {
+  lv_draw_rect_dsc_t d;
+  lv_draw_rect_dsc_init(&d);
+  d.bg_color = lv_color_hex(col);
+  for (int j = 0; j < n; j++)
+    for (int i = 0; rows[j][i];) {
+      if (rows[j][i] != '#') { i++; continue; }
+      int k = i;
+      while (rows[j][k] == '#') k++;
+      lv_area_t a = { (lv_coord_t)(x + i * u), (lv_coord_t)(y + j * u), (lv_coord_t)(x + k * u - 1), (lv_coord_t)(y + (j + 1) * u - 1) };
+      lv_draw_rect(ctx, &d, &a);
+      i = k;
+    }
+}
+
+static int ck_big_w(const char *s) {                // ширина строки часов в клетках
+  int w = 0;
+  for (; *s; s++) w += (*s == ':' ? 2 : 5) + (s[1] ? 1 : 0);
+  return w;
+}
+static int ck_small_w(const char *s) {
+  int w = 0;
+  for (; *s; s++) {
+    const char *const *g = ck_small(*s);
+    w += (g ? (int)strlen(g[0]) : 2) + (s[1] ? 1 : 0);
+  }
+  return w;
+}
+static void ck_small_text(lv_draw_ctx_t *ctx, const char *s, int cx, int y, int u, uint32_t col) {
+  int x = cx - ck_small_w(s) * u / 2;
+  for (; *s; s++) {
+    const char *const *g = ck_small(*s);
+    if (g) ck_cells(ctx, g, 5, x, y, u, *s == '*' ? CK_HEART_COL : col);
+    x += ((g ? (int)strlen(g[0]) : 2) + 1) * u;
+  }
+}
+
+static void clock_draw_cb(lv_event_t *e) {
+  lv_draw_ctx_t *ctx = lv_event_get_draw_ctx(e);
+  lv_area_t o;
+  lv_obj_get_coords(aodBox, &o);
+  const int cx = o.x1 + 233;
+  const int timeH = 7 * CK_TIME_U, dateH = 5 * CK_DATE_U, hintH = 5 * CK_HINT_U;
+  const int gap1 = 24, gap2 = 26;
+  int y = o.y1 + 233 - (timeH + gap1 + dateH + gap2 + hintH) / 2;
+  // время: сначала тень (на клетку вниз-вправо), потом сами цифры
+  for (int pass = 0; pass < 2; pass++) {
+    const int sh = pass ? 0 : CK_TIME_U / 2;
+    int x = cx - ck_big_w(clockTime) * CK_TIME_U / 2;
+    for (const char *p = clockTime; *p; p++) {
+      const int gi = *p == ':' ? 10 : *p - '0';
+      ck_cells(ctx, CK_BIG[gi], 7, x + sh, y + sh, CK_TIME_U, pass ? CK_TIME_COL : CK_SHADOW_COL);
+      x += ((*p == ':' ? 2 : 5) + 1) * CK_TIME_U;
+    }
+  }
+  y += timeH + gap1;
+  ck_small_text(ctx, clockDate, cx, y, CK_DATE_U, CK_DATE_COL);
+  y += dateH + gap2;
+  ck_small_text(ctx, WAKE_HOLD_MS > 0 ? (SHAKE_TO_WAKE ? "HOLD OR SHAKE TO WAKE" : "HOLD TO WAKE")
+                                      : (SHAKE_TO_WAKE ? "TAP OR SHAKE TO WAKE" : "TAP TO WAKE"),
+                cx, y, CK_HINT_U, CK_HINT_COL);
+}
+
 static void aod_update(uint32_t now) {
-  static const char *WD[] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
-  static const char *MO[] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+  static const char *WD[] = { "SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT" };
+  static const char *MO[] = { "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC" };
   static int lastMin = -1;
   time_t t = now;
   struct tm tmv;
   gmtime_r(&t, &tmv);
   if (tmv.tm_min == lastMin) return;
   lastMin = tmv.tm_min;
-  lv_label_set_text_fmt(aodTime, "%02d:%02d", tmv.tm_hour, tmv.tm_min);
-  lv_label_set_text_fmt(aodDate, "%s, %d %s", WD[tmv.tm_wday], tmv.tm_mday, MO[tmv.tm_mon]);
+  snprintf(clockTime, sizeof clockTime, "%02d:%02d", tmv.tm_hour, tmv.tm_min);
+  snprintf(clockDate, sizeof clockDate, "%s * %d %s", WD[tmv.tm_wday], tmv.tm_mday, MO[tmv.tm_mon]);   // * — сердечко
   // Каждую минуту чуть сдвигаем часы, чтобы AMOLED не "выгорал" от неподвижной картинки
-  lv_obj_align(aodBox, LV_ALIGN_CENTER, (int)random(-14, 15), (int)random(-14, 15));
+  lv_obj_set_pos(aodBox, (int)random(-14, 15), (int)random(-14, 15));
+  lv_obj_invalidate(aodBox);
   lv_obj_set_pos(sleepBox, (int)random(-12, 13), (int)random(-12, 13));   // и сцену сна
 }
 
