@@ -19,6 +19,7 @@
 #include "src/sprites/anim.h"
 #include "src/sprites/room_fx.h"
 #include "src/sprites/ui_popup.h"
+#include "src/sprites/ui_actions.h"
 
 static Pet *pet;
 
@@ -472,6 +473,7 @@ static void action_cb(lv_event_t *e) {
 }
 
 static void pet_tap_cb(lv_event_t *) {
+  if (lv_indev_get_act() && lv_indev_get_gesture_dir(lv_indev_get_act()) != LV_DIR_NONE) return;   // это был свайп, не касание
   uint32_t now = hal_now();
   bool egg = pet->stage(now) == STAGE_EGG;
   if (egg && shyPlaying) return;        // анимация ещё идёт — касание не перезапускает её и не считается
@@ -517,7 +519,7 @@ static void img_button_press_cb(lv_event_t *e) {
   lv_anim_start(&a);
 }
 
-static lv_obj_t *make_image_button(int x, int y, const lv_img_dsc_t *img, Action act) {
+[[maybe_unused]] static lv_obj_t *make_image_button(int x, int y, const lv_img_dsc_t *img, Action act) {
   lv_obj_t *b = lv_img_create(lv_scr_act());
   lv_img_set_src(b, img);
   lv_img_set_antialias(b, false);
@@ -1110,6 +1112,118 @@ static void popup_init(lv_obj_t *scr) {
 #endif
 }
 
+// ---------------- Окно действий (свайп одним пальцем снизу вверх) ----------------
+// Картинка art/ui/ui_popup_actions.png: еда, игра, мытьё. Вылетает так же, как окно состояния
+// (те же кадры POP_IN / POP_OUT, 24 к/с), закрывается только крестиком.
+// Кнопки при нажатии сжимаются и возвращаются (как прежние круглые кнопки).
+static lv_obj_t *actLayer = nullptr, *actBox = nullptr;
+static int  actStep = -1;
+static bool actClosing = false;
+static lv_timer_t *actTimer = nullptr;
+#ifdef HAVE_UI_ACTIONS
+#define ACT_X ((466 - (int)ui_actions_base.header.w) / 2)
+#define ACT_Y (227 - (int)ui_actions_base.header.h / 2)
+#endif
+
+static bool actions_open_now() { return actLayer && !lv_obj_has_flag(actLayer, LV_OBJ_FLAG_HIDDEN); }
+
+static void actions_tick(lv_timer_t *t) {
+#ifdef HAVE_UI_ACTIONS
+  actStep++;
+  const int16_t *seq = actClosing ? POP_OUT : POP_IN;
+  const int n = actClosing ? (int)(sizeof(POP_OUT) / sizeof(POP_OUT[0])) : (int)(sizeof(POP_IN) / sizeof(POP_IN[0]));
+  if (actStep >= n) {
+    if (actClosing) lv_obj_add_flag(actLayer, LV_OBJ_FLAG_HIDDEN);
+    lv_timer_del(t); actTimer = nullptr; actStep = -1;
+    return;
+  }
+  lv_obj_set_pos(actBox, ACT_X, ACT_Y + seq[actStep]);
+#else
+  (void)t;
+#endif
+}
+
+static void actions_start(bool closing) {
+  actClosing = closing;
+  actStep = -1;
+  if (actTimer) lv_timer_del(actTimer);
+  actTimer = lv_timer_create(actions_tick, POP_FRAME_MS, NULL);
+  actions_tick(actTimer);
+}
+
+static void actions_open() {
+  if (!actLayer || actions_open_now()) return;
+  if (popLayer && !lv_obj_has_flag(popLayer, LV_OBJ_FLAG_HIDDEN)) return;   // открыто окно состояния
+  lv_obj_move_foreground(actLayer);
+  lv_obj_clear_flag(actLayer, LV_OBJ_FLAG_HIDDEN);
+  haptics_play(HAP_TICK);
+  actions_start(false);
+}
+
+static void actions_close_cb(lv_event_t *) {
+  if (actClosing && actTimer) return;
+  haptics_play(HAP_TICK);
+  actions_start(true);
+}
+
+static void actions_close_now() {                 // без анимации (например, ушли в мини-игру)
+  if (actTimer) { lv_timer_del(actTimer); actTimer = nullptr; actStep = -1; }
+  if (actLayer) lv_obj_add_flag(actLayer, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void actions_btn_cb(lv_event_t *e) {
+  if (actTimer) return;                           // окно ещё вылетает/улетает
+  if ((Action)(intptr_t)lv_event_get_user_data(e) == A_PLAY) actions_close_now();   // игра — свой экран
+  action_cb(e);
+}
+
+static void main_gesture_cb(lv_event_t *) {
+  // свайп одним пальцем снизу вверх — окно действий
+  if (lv_indev_get_gesture_dir(lv_indev_get_act()) == LV_DIR_TOP && lv_scr_act() == mainScr) actions_open();
+}
+
+static void actions_init(lv_obj_t *scr) {
+#ifdef HAVE_UI_ACTIONS
+  actLayer = lv_obj_create(scr);                  // невидимый слой на весь экран: ловит нажатия мимо окна
+  lv_obj_remove_style_all(actLayer);
+  lv_obj_set_size(actLayer, SCR_H, SCR_H);
+  lv_obj_add_flag(actLayer, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_clear_flag(actLayer, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_GESTURE_BUBBLE);
+  lv_obj_set_scrollbar_mode(actLayer, LV_SCROLLBAR_MODE_OFF);
+  lv_obj_add_flag(actLayer, LV_OBJ_FLAG_HIDDEN);
+  actBox = lv_img_create(actLayer);
+  lv_img_set_src(actBox, &ui_actions_base);
+  lv_obj_set_size(actBox, ui_actions_base.header.w, ui_actions_base.header.h);   // ровно по картинке
+  lv_obj_set_pos(actBox, ACT_X, ACT_Y);
+  lv_obj_add_flag(actBox, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
+  lv_obj_clear_flag(actBox, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_GESTURE_BUBBLE);
+  lv_obj_set_scrollbar_mode(actBox, LV_SCROLLBAR_MODE_OFF);
+  static const Action ACTS[3] = { A_FEED, A_PLAY, A_CLEAN };
+  for (int i = 0; i < 3; i++) {
+    const PopupCell &pc = ui_actions_btns[i];
+    lv_obj_t *b = lv_img_create(actBox);
+    lv_img_set_src(b, &pc.img);
+    lv_img_set_antialias(b, false);
+    lv_obj_set_pos(b, pc.x, pc.y);
+    lv_obj_set_size(b, pc.img.header.w, pc.img.header.h);
+    lv_img_set_pivot(b, pc.img.header.w / 2, pc.img.header.h / 2);   // сжимается к центру
+    lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(b, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_add_event_cb(b, img_button_press_cb, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(b, img_button_press_cb, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(b, img_button_press_cb, LV_EVENT_PRESS_LOST, NULL);
+    lv_obj_add_event_cb(b, actions_btn_cb, LV_EVENT_CLICKED, (void *)(intptr_t)ACTS[i]);
+  }
+  lv_obj_t *x = lv_obj_create(actBox);           // крестик: зона нажатия чуть больше рисунка
+  lv_obj_remove_style_all(x);
+  lv_obj_set_size(x, ACTIONS_CLOSE_W + 18, ACTIONS_CLOSE_H + 18);
+  lv_obj_set_pos(x, ACTIONS_CLOSE_X - 9, ACTIONS_CLOSE_Y - 9);
+  lv_obj_add_flag(x, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_event_cb(x, actions_close_cb, LV_EVENT_CLICKED, NULL);
+#endif
+  lv_obj_add_event_cb(scr, main_gesture_cb, LV_EVENT_GESTURE, NULL);
+}
+
 // ---------------- Публичное ----------------
 void ui_init(Pet *p) {
   pet = p;
@@ -1212,26 +1326,8 @@ void ui_init(Pet *p) {
   settings_init();                      // настройки: свайп двумя пальцами сверху вниз
   lv_timer_pause(bubbleTimer);
 
-  // Кнопки — дугой по нижнему краю (радиус ~170 от центра)
-  // Три кнопки по дуге снизу, симметрично: 120°, 90°, 60° на радиусе 165
-  // (сон кнопкой не управляется — яйцо засыпает само, см. ROADMAP)
-#if defined(HAVE_SPR_UI_BUTTON_FOOD)
-  make_image_button(-83, 143, &spr_ui_button_food, A_FEED);
-#elif defined(HAVE_SPR_UI_BTN_FOOD)
-  make_button( -83, 143, "EAT",  C_SATIETY, A_FEED, &spr_ui_btn_food);
-#else
-  make_button( -83, 143, "EAT",  C_SATIETY, A_FEED);
-#endif
-#if defined(HAVE_SPR_UI_BUTTON_PLAY)
-  make_image_button(  0, 165, &spr_ui_button_play, A_PLAY);
-#else
-  make_button(   0, 165, "PLAY", C_FUN,     A_PLAY);
-#endif
-#if defined(HAVE_SPR_UI_BUTTON_WASH)
-  make_image_button( 83, 143, &spr_ui_button_wash, A_CLEAN);
-#else
-  make_button(  83, 143, "WASH", C_HYGIENE, A_CLEAN);
-#endif
+  // Еда / игра / мытьё — в окне действий (свайп снизу вверх); прежние круглые кнопки — art/archive/buttons_round_v1
+  actions_init(scr);
 
   // Экран ожидания: только часы и дата, тусклые, на чёрном (AMOLED почти не тратит энергию)
   aodScr = lv_obj_create(NULL);
@@ -1869,6 +1965,7 @@ static void settings_gesture_cb(lv_event_t *) {
 static void settings_open() {
   if (lv_scr_act() != mainScr || curTimer) return;
   if (popLayer && !lv_obj_has_flag(popLayer, LV_OBJ_FLAG_HIDDEN)) return;   // открыто окно состояния
+  if (actions_open_now()) return;                                          // открыто окно действий
   haptics_play(HAP_TICK);
   curtain_start(false);
 }

@@ -502,9 +502,65 @@ extern const PopupCell ui_popup_cells[];
     print(f"  art/ui/ui_popup_* -> ui_popup.c ({w}x{h}, полосок {len(bars)}, ячеек {[len(b) for b in bars]}, {len(data) // 1024} КБ)")
 
 
+# ---------------- Окно действий (art/ui/ui_popup_actions.png, tools/import_actions.py) ----------------
+# Основа — картинка без кнопок (на их месте фон окна), кнопки — отдельными картинками: они сжимаются при нажатии.
+ACTION_BTNS = [(10, 37, 53, 83), (56, 37, 98, 83), (101, 37, 144, 83)]   # еда, игра, мытьё: x0, y0, x1, y1 (пиксели арта)
+ACTION_CLOSE = (127, 9, 150, 31)                                          # крестик
+ACTION_BG = (254, 246, 237, 255)                                          # фон окна под кнопками
+
+
+def make_actions():
+    src = ART / "ui" / "ui_popup_actions.png"
+    if not src.exists():
+        return
+    im = Image.open(src).convert("RGBA")
+    base = im.copy()
+    bp = base.load()
+    for x0, y0, x1, y1 in ACTION_BTNS:
+        for y in range(y0, y1):
+            for x in range(x0, x1):
+                bp[x, y] = ACTION_BG
+    parts = ["// Сгенерировано tools/png2lvgl.py из art/ui/ui_popup_actions.png — не редактировать вручную",
+             '#include "ui_actions.h"', ""]
+    w, h, data = _c_rgba(base, POPUP_SCALE)
+    total = len(data)
+    parts.append("static const uint8_t base_map[] = {" + ",".join(str(x) for x in data) + "};")
+    parts.append(f"const lv_img_dsc_t ui_actions_base = {{ {{ LV_IMG_CF_TRUE_COLOR_ALPHA, 0, 0, {w}, {h} }}, sizeof(base_map), base_map }};")
+    entries = []
+    for i, (x0, y0, x1, y1) in enumerate(ACTION_BTNS):
+        bw, bh, bd = _c_rgba(im.crop((x0, y0, x1, y1)), POPUP_SCALE)
+        total += len(bd)
+        parts.append(f"static const uint8_t btn_{i}_map[] = {{" + ",".join(str(x) for x in bd) + "};")
+        entries.append(f"  {{ {{ {{ LV_IMG_CF_TRUE_COLOR_ALPHA, 0, 0, {bw}, {bh} }}, sizeof(btn_{i}_map), btn_{i}_map }}, {x0 * POPUP_SCALE}, {y0 * POPUP_SCALE} }},")
+    parts.append("const PopupCell ui_actions_btns[] = {")
+    parts += entries
+    parts.append("};")
+    (OUT / "ui_actions.c").write_text("\n".join(parts) + "\n", encoding="utf-8")
+    cx0, cy0, cx1, cy1 = ACTION_CLOSE
+    (OUT / "ui_actions.h").write_text(f"""// Сгенерировано tools/png2lvgl.py — не редактировать вручную
+#pragma once
+#include <lvgl.h>
+#include "ui_popup.h"
+#ifdef __cplusplus
+extern "C" {{
+#endif
+extern const lv_img_dsc_t ui_actions_base;
+extern const PopupCell ui_actions_btns[];       // еда, игра, мытьё (место — точки экрана внутри окна)
+#define HAVE_UI_ACTIONS 1
+#define ACTIONS_CLOSE_X {cx0 * POPUP_SCALE}
+#define ACTIONS_CLOSE_Y {cy0 * POPUP_SCALE}
+#define ACTIONS_CLOSE_W {(cx1 - cx0) * POPUP_SCALE}
+#define ACTIONS_CLOSE_H {(cy1 - cy0) * POPUP_SCALE}
+#ifdef __cplusplus
+}}
+#endif
+""", encoding="utf-8")
+    print(f"  art/ui/ui_popup_actions.png -> ui_actions.c ({w}x{h}, кнопок {len(ACTION_BTNS)}, {total // 1024} КБ)")
+
+
 def main() -> int:
     OUT.mkdir(parents=True, exist_ok=True)
-    for old in list(OUT.glob("spr_*.c")) + list(OUT.glob("ui_bars.*")) + list(OUT.glob("anim_*.*")) + list(OUT.glob("ui_popup.*")):
+    for old in list(OUT.glob("spr_*.c")) + list(OUT.glob("ui_bars.*")) + list(OUT.glob("anim_*.*")) + list(OUT.glob("ui_popup.*")) + list(OUT.glob("ui_actions.*")):
         old.unlink()
     anim_dirs = {(ART / a[0]).resolve() for a in ANIMS} | {(ART / d).resolve() for d in WAITING_DIRS}
     pngs = sorted(p for p in ART.rglob("*.png")
@@ -533,6 +589,7 @@ def main() -> int:
     (OUT / "sprites.h").write_text("\n".join(header), encoding="utf-8")
     make_bars()
     make_popup()
+    make_actions()
     built = [name for d, name, reverse, align in ANIMS if make_anim(ART / d, name, reverse, align)]
     write_anim_header(built)
     print(f"Готово: {len(names)} спрайт(ов) в {OUT.relative_to(ROOT).as_posix()}")
