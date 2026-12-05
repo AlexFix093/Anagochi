@@ -97,6 +97,8 @@ def convert(png: pathlib.Path, im: Image.Image = None, name: str = None) -> str:
     opaque = png.stem.startswith("bg_")      # фон на весь экран: 1 пиксель арта, без прозрачности, ×3 делает плата
     if opaque:
         scale = 1
+    elif png.stem.startswith("kbtn_"):        # кнопки кухни (tools/import_kitchen_btns.py): ×2, как окна
+        scale = 2
     elif png.stem.startswith("ui_btn_"):
         im = fit_icon(im)
         scale = BTN_ICON_SCALE
