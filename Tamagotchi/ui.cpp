@@ -2093,13 +2093,14 @@ static void settings_init() {
 #define KIT_EGG_TOP 149                           // верх картинки яйца: его низ прячется за столешницей
 #define KIT_FOOD_Y  336                           // низ еды на столе
 static lv_obj_t *kitScr = nullptr, *kitDraw, *kitEgg, *kitCurtain;
-enum KitBtn { KB_PREV, KB_NEXT, KB_FOOD, KB_BACK, KB_COUNT };
+enum KitBtn { KB_PREV, KB_NEXT, KB_FOOD, KB_EAT, KB_BACK, KB_COUNT };
 static lv_obj_t *kitBtn[KB_COUNT];
 static const lv_area_t KIT_ZONE[KB_COUNT] = {     // кнопки 44×44 (22×22 пикселя арта ×2, как крестик окон)
   { 110, 304, 153, 347 },                         // ◀ у левого края стола
   { 313, 304, 356, 347 },                         // ▶ у правого
   { 190, 270, 276, 344 },                         // еда
-  { 211, 24, 254, 67 },                           // назад (крестик вверху)
+  { 141, 28, 204, 71 },                           // EAT — накормить выбранным (вверху слева)
+  { 213, 28, 324, 71 },                           // CANCEL — назад в комнату (вверху справа)
 };
 static int kitFood = 0;
 
@@ -2123,15 +2124,19 @@ static const KitDish KIT_DISHES[] = {
 // Значки кнопок в стиле крестика окон (пиксели арта ×2, как у окон)
 static const char *const KIT_ARROW_L[] = { "....###", "...###.", "..###..", ".###...", "###....", ".###...", "..###..", "...###.", "....###", nullptr };
 static const char *const KIT_ARROW_R[] = { "###....", ".###...", "..###..", "...###.", "....###", "...###.", "..###..", ".###...", "###....", nullptr };
-static const char *const KIT_CROSS[]   = { "##......##", "###....###", ".###..###.", "..######..", "...####...", "..######..",
+[[maybe_unused]] static const char *const KIT_CROSS[] = { "##......##", "###....###", ".###..###.", "..######..", "...####...", "..######..",
                                            ".###..###.", "###....###", "##......##", nullptr };
 #define POPBTN_INK  0x3B3254                      // цвета крестика окон (art/ui/ui_popup_*.png)
 #define POPBTN_FILL 0xFEF6ED
 #define POPBTN_U    2                             // окна увеличены ×2 — кнопки тоже
+#define CANCEL_FILL 0xF9C3CD                      // CANCEL — пыльно-розовая, из той же гаммы, что сердечки настроек
+#define CANCEL_PRESS 0xC4506E                     // надпись нажатой CANCEL (розовая на розовом не видна)
+#define POPBTN_TEXT_U 4                           // буквы 3×5 по 2 пикселя арта
 
 // Кнопка как крестик на окнах: светлый квадрат со скруглёнными углами, тёмная обводка в 2 пикселя.
 // Нажатая — сжимается на пиксель с каждой стороны (как кнопки окна действий).
-static void popbtn_draw(lv_draw_ctx_t *ctx, const lv_area_t &z, const char *const *glyph, bool pressed) {
+static void popbtn_draw(lv_draw_ctx_t *ctx, const lv_area_t &z, const char *const *glyph, bool pressed,
+                        const char *text = nullptr, uint32_t fill = POPBTN_FILL, uint32_t pressCol = SET_ACCENT) {
   const int u = POPBTN_U;
   const int sh = pressed ? 1 : 0;                 // сжатие, в пикселях арта
   const int W = (z.x2 - z.x1 + 1) / u - 2 * sh, H = (z.y2 - z.y1 + 1) / u - 2 * sh;
@@ -2144,9 +2149,11 @@ static void popbtn_draw(lv_draw_ctx_t *ctx, const lv_area_t &z, const char *cons
     if (k < 2) { set_fill(ctx, xa, y, xb, y + u - 1, POPBTN_INK); continue; }
     set_fill(ctx, xa, y, xa + 2 * u - 1, y + u - 1, POPBTN_INK);          // обводка слева
     set_fill(ctx, xb - 2 * u + 1, y, xb, y + u - 1, POPBTN_INK);          // справа
-    set_fill(ctx, xa + 2 * u, y, xb - 2 * u, y + u - 1, POPBTN_FILL);     // светлая середина
+    set_fill(ctx, xa + 2 * u, y, xb - 2 * u, y + u - 1, fill);            // светлая середина
   }
-  set_pat(ctx, glyph, (z.x1 + z.x2 + 1) / 2, (z.y1 + z.y2 + 1) / 2, u, pressed ? SET_ACCENT : POPBTN_INK);
+  const uint32_t col = pressed ? pressCol : POPBTN_INK;
+  if (text) ck_small_text(ctx, text, (z.x1 + z.x2 + 1) / 2, (z.y1 + z.y2 + 1) / 2 - 5 * POPBTN_TEXT_U / 2, POPBTN_TEXT_U, col);
+  else set_pat(ctx, glyph, (z.x1 + z.x2 + 1) / 2, (z.y1 + z.y2 + 1) / 2, u, col);
 }
 
 // рисунок из нескольких цветов: для каждой буквы — свой проход (подряд идущие клетки — одним прямоугольником)
@@ -2178,8 +2185,9 @@ static void kit_draw_cb(lv_event_t *e) {
   // стрелки
   popbtn_draw(ctx, KIT_ZONE[KB_PREV], KIT_ARROW_L, kit_pressed(KB_PREV));
   popbtn_draw(ctx, KIT_ZONE[KB_NEXT], KIT_ARROW_R, kit_pressed(KB_NEXT));
-  // назад — крестик, как у окон
-  popbtn_draw(ctx, KIT_ZONE[KB_BACK], KIT_CROSS, kit_pressed(KB_BACK));
+  // вверху: EAT и CANCEL (вместо крестика)
+  popbtn_draw(ctx, KIT_ZONE[KB_EAT], nullptr, kit_pressed(KB_EAT), "EAT");
+  popbtn_draw(ctx, KIT_ZONE[KB_BACK], nullptr, kit_pressed(KB_BACK), "CANCEL", CANCEL_FILL, CANCEL_PRESS);
 }
 
 static void kit_anim_ty(void *o, int32_t v) { lv_obj_set_style_translate_y((lv_obj_t *)o, v, 0); }
@@ -2228,7 +2236,8 @@ static void kit_btn_cb(lv_event_t *e) {
   switch (b) {
     case KB_PREV: kitFood = (kitFood + KIT_DISH_N - 1) % KIT_DISH_N; break;
     case KB_NEXT: kitFood = (kitFood + 1) % KIT_DISH_N; break;
-    case KB_FOOD: {
+    case KB_FOOD:
+    case KB_EAT: {
       const PetResult r = pet->feed();
       if (r == RES_OK) { audio_play(SFX_EAT); haptics_play(HAP_EAT); }
       else { audio_play(SFX_NO); haptics_play(HAP_NO); }
