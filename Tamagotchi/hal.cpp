@@ -244,12 +244,22 @@ void hal_screen_wake() {
 // Бездействие: либо экран "часы" на тусклой яркости, либо полностью гасим
 void hal_set_brightness(uint8_t b) { gfx->setBrightness(b); }
 
+// Погашенный дисплей (displayOff = режим сна панели) не принимает новые картинки: пока он спал,
+// часы на нём не обновлялись, и после включения он показывал время, когда погас.
+// Поэтому включаем его тёмным, перерисовываем весь экран (с текущим временем) и только потом даём яркость.
+static bool brightPending = false;
+static void display_on_fresh() {
+  gfx->displayOn();
+  gfx->setBrightness(0);
+  lv_obj_invalidate(lv_scr_act());
+  brightPending = true;                 // яркость — в hal_loop, сразу после перерисовки
+}
+
 void hal_idle_display_on() {
   if (screenOn) return;
   if (screenDark) {
     screenDark = false;
-    gfx->displayOn();
-    gfx->setBrightness(AOD_BRIGHTNESS);
+    display_on_fresh();
   }
 #if AOD_OFF_MIN > 0
   // Каждое касание в ожидании: экран погаснет не раньше чем через PEEK_SECONDS
@@ -381,6 +391,11 @@ void hal_loop() {
   static uint32_t perfT0 = millis(), perfBusy = 0, perfMax = 0;
   uint32_t t0 = micros();
   lv_timer_handler();
+  if (brightPending) {                  // дисплей только что включили: сначала свежая картинка, потом свет
+    brightPending = false;
+    lv_refr_now(NULL);
+    if (!screenOn) gfx->setBrightness(AOD_BRIGHTNESS);
+  }
   uint32_t dt = micros() - t0;
   perfBusy += dt;
   if (dt > perfMax) perfMax = dt;
@@ -412,8 +427,7 @@ void hal_loop() {
     }
     if (usb && screenDark) {                        // поставили на зарядку, пока экран погашен —
       screenDark = false;                           // включаем экран ожидания (там будет анимация сна)
-      gfx->displayOn();
-      gfx->setBrightness(AOD_BRIGHTNESS);
+      display_on_fresh();
       idleSince = millis();
     }
     usbCached = usb;
