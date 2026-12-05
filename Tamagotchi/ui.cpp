@@ -2093,7 +2093,7 @@ static void settings_init() {
 #define KIT_EGG_TOP 149                           // верх картинки яйца: его низ прячется за столешницей
 #define KIT_FOOD_Y  336                           // низ еды на столе
 #ifndef KIT_BTNS_LAYOUT
-#define KIT_BTNS_LAYOUT 0                         // EAT/CANCEL: 0 — вверху столбиком, 1 — внизу столбиком, 2 — внизу в ряд
+#define KIT_BTNS_LAYOUT 2                         // EAT/CANCEL: 0 — вверху столбиком, 1 — внизу столбиком, 2 — внизу в ряд
 #endif
 static lv_obj_t *kitScr = nullptr, *kitDraw, *kitEgg, *kitCurtain;
 enum KitBtn { KB_PREV, KB_NEXT, KB_FOOD, KB_EAT, KB_BACK, KB_COUNT };
