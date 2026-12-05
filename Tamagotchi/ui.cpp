@@ -18,6 +18,7 @@
 #include "src/sprites/ui_bars.h"
 #include "src/sprites/anim.h"
 #include "src/sprites/room_fx.h"
+#include "src/sprites/kitchen_fx.h"
 #include "src/sprites/ui_popup.h"
 #include "src/sprites/ui_actions.h"
 
@@ -865,62 +866,96 @@ static BgLoop bgLoops[] = {
 
 #define SNOW_N 14
 struct Flake { float x, y, v, ph; };
-static Flake snow[SNOW_N];
-static lv_obj_t *snowObj = nullptr;
+// Окно со снегом: маска "стекла" из генератора (1 бит на пиксель арта), снежинки рисует код
+struct SnowWin {
+  const uint8_t *mask;
+  int x, y, w, h, stride;               // в пикселях арта (холст 156×156)
+  lv_obj_t *obj;
+  Flake f[SNOW_N];
+};
+static SnowWin roomSnow = { ROOM_WIN_MASK, ROOM_WIN_X, ROOM_WIN_Y, ROOM_WIN_W, ROOM_WIN_H, ROOM_WIN_STRIDE, nullptr, {} };
+static SnowWin kitSnow = { KIT_WIN_MASK, KIT_WIN_X, KIT_WIN_Y, KIT_WIN_W, KIT_WIN_H, KIT_WIN_STRIDE, nullptr, {} };
 static uint32_t roomTick = 0;
+static lv_obj_t *fxKitScr = nullptr;    // экран кухни (его анимации идут от того же таймера)
 
-static bool win_glass(int x, int y) {
-  if (x < 0 || y < 0 || x >= ROOM_WIN_W || y >= ROOM_WIN_H) return false;
-  return ROOM_WIN_MASK[y * ROOM_WIN_STRIDE + x / 8] & (0x80 >> (x % 8));
+// Кухня (tools/make_kitchen.py): гирлянда и огонь в духовке
+static BgLoop kitLoops[] = {
+#ifdef HAVE_ANIM_FX_KGARLAND
+  { &anim_fx_kgarland, 3 },             // 4 к/с
+#endif
+#ifdef HAVE_ANIM_FX_OVEN
+  { &anim_fx_oven, 2 },                 // 6 к/с
+#endif
+  { nullptr, 1 },
+};
+
+static bool win_glass(const SnowWin &w, int x, int y) {
+  if (x < 0 || y < 0 || x >= w.w || y >= w.h) return false;
+  return w.mask[y * w.stride + x / 8] & (0x80 >> (x % 8));
 }
 
 static void snow_draw_cb(lv_event_t *e) {
+  const SnowWin &w = *(const SnowWin *)lv_event_get_user_data(e);
   lv_draw_ctx_t *ctx = lv_event_get_draw_ctx(e);
   lv_area_t o;
-  lv_obj_get_coords(snowObj, &o);
+  lv_obj_get_coords(w.obj, &o);
   lv_draw_rect_dsc_t d;
   lv_draw_rect_dsc_init(&d);
   d.bg_color = lv_color_hex(0xF4F8FF);
-  for (int i = 0; i < SNOW_N; i++) {
-    const int x = (int)(snow[i].x + 0.9f * sinf(snow[i].ph + roomTick * 0.25f));
-    const int y = (int)snow[i].y;
-    if (!win_glass(x, y)) continue;      // рама окна и всё вокруг — снежинку не видно
-    d.bg_opa = snow[i].v > 0.6f ? LV_OPA_COVER : LV_OPA_80;   // дальние — медленнее и чуть прозрачнее
+  for (const Flake &f : w.f) {
+    const int x = (int)(f.x + 0.9f * sinf(f.ph + roomTick * 0.25f));
+    const int y = (int)f.y;
+    if (!win_glass(w, x, y)) continue;   // рама окна, шторы и всё вокруг — снежинку не видно
+    d.bg_opa = f.v > 0.6f ? LV_OPA_COVER : LV_OPA_80;   // дальние — медленнее и чуть прозрачнее
     lv_area_t a = { (lv_coord_t)(o.x1 + x * 3), (lv_coord_t)(o.y1 + y * 3),
                     (lv_coord_t)(o.x1 + x * 3 + 2), (lv_coord_t)(o.y1 + y * 3 + 2) };
     lv_draw_rect(ctx, &d, &a);
   }
 }
 
-static void flake_reset(Flake &f, bool anywhere) {
-  f.x = random(ROOM_WIN_W);
-  f.y = anywhere ? random(ROOM_WIN_H) : -1 - random(6);
+static void flake_reset(const SnowWin &w, Flake &f, bool anywhere) {
+  f.x = random(w.w);
+  f.y = anywhere ? random(w.h) : -1 - random(6);
   f.v = 0.35f + random(50) / 100.0f;     // 0.35..0.85 пикселя арта за кадр
   f.ph = random(628) / 100.0f;
 }
 
-static void room_fx_tick(lv_timer_t *) {
-  if (lv_scr_act() != mainScr) return;   // часы/сон/игра — комнату не видно, не тратим процессор
-  roomTick++;
-  for (BgLoop &l : bgLoops) {
+static void snow_tick(SnowWin &w) {
+  if (!w.obj) return;
+  for (Flake &f : w.f) {
+    f.y += f.v;
+    if (f.y >= w.h) flake_reset(w, f, false);
+  }
+  lv_obj_invalidate(w.obj);              // только окно (~130×120 точек)
+}
+
+static void loops_tick(BgLoop *loops, size_t n) {
+  for (size_t i = 0; i < n; i++) {
+    BgLoop &l = loops[i];
     if (!l.count || roomTick % l.every) continue;
     l.idx = (l.idx + 1) % l.count;
     const AnimFrame &f = l.an->frames[l.idx];
     lv_img_set_src(l.img, &l.frames[l.idx]);
     lv_obj_set_pos(l.img, (SCR_H - 468) / 2 + f.ox, (SCR_H - 468) / 2 + f.oy);
   }
-  if (snowObj) {
-    for (Flake &f : snow) {
-      f.y += f.v;
-      if (f.y >= ROOM_WIN_H) flake_reset(f, false);
-    }
-    lv_obj_invalidate(snowObj);          // только окно (~130×125 точек)
+}
+
+static void room_fx_tick(lv_timer_t *) {
+  lv_obj_t *act = lv_scr_act();          // часы/сон/настройки — ничего не видно, не тратим процессор
+  if (act == mainScr) {
+    roomTick++;
+    loops_tick(bgLoops, sizeof bgLoops / sizeof bgLoops[0]);
+    snow_tick(roomSnow);
+  } else if (act && act == fxKitScr) {
+    roomTick++;
+    loops_tick(kitLoops, sizeof kitLoops / sizeof kitLoops[0]);
+    snow_tick(kitSnow);
   }
 }
 
-static void room_fx_init(lv_obj_t *scr) {
-#if ROOM_FX
-  for (BgLoop &l : bgLoops) {
+static void loops_init(BgLoop *loops, size_t n, lv_obj_t *scr) {
+  for (size_t i = 0; i < n; i++) {
+    BgLoop &l = loops[i];
     if (!l.an) continue;
     l.frames = (lv_img_dsc_t *)calloc(l.an->count, sizeof(lv_img_dsc_t));
     if (!l.frames) continue;
@@ -932,14 +967,33 @@ static void room_fx_init(lv_obj_t *scr) {
     lv_img_set_src(l.img, &l.frames[0]);
     lv_obj_set_pos(l.img, (SCR_H - 468) / 2 + f.ox, (SCR_H - 468) / 2 + f.oy);
   }
-  snowObj = lv_obj_create(scr);
-  lv_obj_remove_style_all(snowObj);
-  lv_obj_clear_flag(snowObj, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_set_size(snowObj, ROOM_WIN_W * 3, ROOM_WIN_H * 3);
-  lv_obj_set_pos(snowObj, (SCR_H - 468) / 2 + ROOM_WIN_X * 3, (SCR_H - 468) / 2 + ROOM_WIN_Y * 3);
-  lv_obj_add_event_cb(snowObj, snow_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
-  for (Flake &f : snow) flake_reset(f, true);
+}
+
+static void snow_init(SnowWin &w, lv_obj_t *scr) {
+  w.obj = lv_obj_create(scr);
+  lv_obj_remove_style_all(w.obj);
+  lv_obj_clear_flag(w.obj, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_set_size(w.obj, w.w * 3, w.h * 3);
+  lv_obj_set_pos(w.obj, (SCR_H - 468) / 2 + w.x * 3, (SCR_H - 468) / 2 + w.y * 3);
+  lv_obj_add_event_cb(w.obj, snow_draw_cb, LV_EVENT_DRAW_MAIN, &w);
+  for (Flake &f : w.f) flake_reset(w, f, true);
+}
+
+static void room_fx_init(lv_obj_t *scr) {
+#if ROOM_FX
+  loops_init(bgLoops, sizeof bgLoops / sizeof bgLoops[0], scr);
+  snow_init(roomSnow, scr);
   lv_timer_create(room_fx_tick, FX_FRAME_MS, NULL);
+#else
+  (void)scr;
+#endif
+}
+
+static void kitchen_fx_init(lv_obj_t *scr) {   // поверх фона кухни, под яйцом и столом
+#if ROOM_FX
+  loops_init(kitLoops, sizeof kitLoops / sizeof kitLoops[0], scr);
+  snow_init(kitSnow, scr);
+  fxKitScr = scr;
 #else
   (void)scr;
 #endif
@@ -2220,6 +2274,7 @@ static void kitchen_init() {
     lv_obj_set_pos(img, (SCR_H - (int)bg->header.w) / 2, (SCR_H - (int)bg->header.h) / 2);
     lv_obj_clear_flag(img, LV_OBJ_FLAG_CLICKABLE);
   }
+  kitchen_fx_init(kitScr);                        // снег в окне, гирлянда, духовка
   kitEgg = lv_img_create(kitScr);                 // яйцо — между фоном и столом
   lv_img_set_src(kitEgg, &spr_egg_idle_0);
   lv_obj_set_pos(kitEgg, (SCR_H - (int)spr_egg_idle_0.header.w) / 2, KIT_EGG_TOP);

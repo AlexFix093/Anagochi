@@ -22,6 +22,10 @@ extern const Anim anim_fx_lantern;
 #define HAVE_ANIM_FX_LANTERN 1
 extern const Anim anim_fx_star;
 #define HAVE_ANIM_FX_STAR 1
+extern const Anim anim_fx_kgarland;
+#define HAVE_ANIM_FX_KGARLAND 1
+extern const Anim anim_fx_oven;
+#define HAVE_ANIM_FX_OVEN 1
 #ifdef __cplusplus
 }
 #endif
