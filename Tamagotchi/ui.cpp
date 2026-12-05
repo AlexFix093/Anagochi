@@ -2099,8 +2099,8 @@ static lv_obj_t *kitScr = nullptr, *kitDraw, *kitEgg, *kitCurtain;
 enum KitBtn { KB_PREV, KB_NEXT, KB_FOOD, KB_EAT, KB_BACK, KB_COUNT };
 static lv_obj_t *kitBtn[KB_COUNT];
 static const lv_area_t KIT_ZONE[KB_COUNT] = {     // кнопки 44×44 (22×22 пикселя арта ×2, как крестик окон)
-  { 110, 304, 153, 347 },                         // ◀ у левого края стола
-  { 313, 304, 356, 347 },                         // ▶ у правого
+  { 108, 302, 155, 349 },                         // ◀ у левого края стола (картинка 48×48, art/kitchen/kbtn_prev.png ×2)
+  { 311, 302, 358, 349 },                         // ▶ у правого
   { 190, 270, 276, 344 },                         // еда
 #if KIT_BTNS_LAYOUT == 0                          // EAT и CANCEL — картинки 88×50 (art/kitchen/kbtn_*.png ×2)
   { 189, 20, 276, 69 },                           // EAT — накормить выбранным (вверху)
@@ -2132,35 +2132,6 @@ static const KitDish KIT_DISHES[] = {
   { KF_CAKE2, "#pwcy", KC_CAKE },
 };
 #define KIT_DISH_N ((int)(sizeof(KIT_DISHES) / sizeof(KIT_DISHES[0])))
-// Значки кнопок в стиле крестика окон (пиксели арта ×2, как у окон)
-static const char *const KIT_ARROW_L[] = { "....###", "...###.", "..###..", ".###...", "###....", ".###...", "..###..", "...###.", "....###", nullptr };
-static const char *const KIT_ARROW_R[] = { "###....", ".###...", "..###..", "...###.", "....###", "...###.", "..###..", ".###...", "###....", nullptr };
-[[maybe_unused]] static const char *const KIT_CROSS[] = { "##......##", "###....###", ".###..###.", "..######..", "...####...", "..######..",
-                                           ".###..###.", "###....###", "##......##", nullptr };
-#define POPBTN_INK  0x3B3254                      // цвета крестика окон (art/ui/ui_popup_*.png)
-#define POPBTN_FILL 0xFEF6ED
-#define POPBTN_U    2                             // окна увеличены ×2 — кнопки тоже
-
-// Кнопка как крестик на окнах: светлый квадрат со скруглёнными углами, тёмная обводка в 2 пикселя.
-// Нажатая — сжимается на пиксель с каждой стороны (как кнопки окна действий).
-static void popbtn_draw(lv_draw_ctx_t *ctx, const lv_area_t &z, const char *const *glyph, bool pressed) {
-  const int u = POPBTN_U;
-  const int sh = pressed ? 1 : 0;                 // сжатие, в пикселях арта
-  const int W = (z.x2 - z.x1 + 1) / u - 2 * sh, H = (z.y2 - z.y1 + 1) / u - 2 * sh;
-  const int x0 = z.x1 + sh * u, y0 = z.y1 + sh * u;
-  static const int8_t INSET[] = { 4, 2, 1, 1 };   // скругление углов: отступ рядов сверху/снизу
-  for (int j = 0; j < H; j++) {
-    const int k = LV_MIN(j, H - 1 - j);
-    const int in = k < 4 ? INSET[k] : 0;
-    const int xa = x0 + in * u, xb = x0 + (W - in) * u - 1, y = y0 + j * u;
-    if (k < 2) { set_fill(ctx, xa, y, xb, y + u - 1, POPBTN_INK); continue; }
-    set_fill(ctx, xa, y, xa + 2 * u - 1, y + u - 1, POPBTN_INK);          // обводка слева
-    set_fill(ctx, xb - 2 * u + 1, y, xb, y + u - 1, POPBTN_INK);          // справа
-    set_fill(ctx, xa + 2 * u, y, xb - 2 * u, y + u - 1, POPBTN_FILL);     // светлая середина
-  }
-  set_pat(ctx, glyph, (z.x1 + z.x2 + 1) / 2, (z.y1 + z.y2 + 1) / 2, u, pressed ? SET_ACCENT : POPBTN_INK);
-}
-
 // рисунок из нескольких цветов: для каждой буквы — свой проход (подряд идущие клетки — одним прямоугольником)
 static void kit_stamp(lv_draw_ctx_t *ctx, const KitDish &dsh, int cx, int bottom, int u) {
   const int h = pat_rows(dsh.rows), w = (int)strlen(dsh.rows[0]);
@@ -2188,8 +2159,6 @@ static void kit_draw_cb(lv_event_t *e) {
   // еда (нажатая — чуть "вдавливается")
   kit_stamp(ctx, KIT_DISHES[kitFood], 233, KIT_FOOD_Y + (kit_pressed(KB_FOOD) ? 3 : 0), kit_pressed(KB_FOOD) ? 4 : 5);
   // стрелки
-  popbtn_draw(ctx, KIT_ZONE[KB_PREV], KIT_ARROW_L, kit_pressed(KB_PREV));
-  popbtn_draw(ctx, KIT_ZONE[KB_NEXT], KIT_ARROW_R, kit_pressed(KB_NEXT));
   // вверху: EAT и CANCEL (вместо крестика)
   // EAT и CANCEL — отдельные картинки (kitchen_init), здесь не рисуются
 }
@@ -2303,8 +2272,9 @@ static void kitchen_init() {
   lv_obj_add_event_cb(kitDraw, kit_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
   for (int b = 0; b < KB_COUNT; b++) {
     const lv_area_t &z = KIT_ZONE[b];
-    if (b == KB_EAT || b == KB_BACK) {            // картинки: при касании сжимаются к центру, как кнопки окна действий
-      const lv_img_dsc_t *img = b == KB_EAT ? &spr_kbtn_eat : &spr_kbtn_cancel;
+    if (b != KB_FOOD) {                           // кнопки-картинки: при касании сжимаются к центру, как кнопки окна действий
+      static const lv_img_dsc_t *const IMG[KB_COUNT] = { &spr_kbtn_prev, &spr_kbtn_next, nullptr, &spr_kbtn_eat, &spr_kbtn_cancel };
+      const lv_img_dsc_t *img = IMG[b];
       lv_obj_t *o = lv_img_create(kitScr);
       lv_img_set_src(o, img);
       lv_img_set_antialias(o, false);
