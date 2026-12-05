@@ -569,6 +569,7 @@ static void sleep_init();
 static void sleep_draw_cb(lv_event_t *e);
 static void clock_draw_cb(lv_event_t *e);
 static void settings_init();
+static void kitchen_init();
 static void aod_touch_cb(lv_event_t *e);
 
 // ---- плавное пробуждение через яркость экрана ----
@@ -946,28 +947,34 @@ static void room_fx_init(lv_obj_t *scr) {
 
 // Во флеше картинка 156×156 (1 пиксель арта, 48 КБ). При запуске один раз увеличиваем ×3
 // в PSRAM (468×468, ~430 КБ) — дальше это обычная готовая картинка, без масштабирования на лету.
-static void room_init(lv_obj_t *scr) {
-#ifdef HAVE_SPR_BG_ROOM
-  const lv_img_dsc_t &s = spr_bg_room;
+// Фон хранится во флеше 1:1 (bg_*), при включении один раз увеличивается ×3 во внешнюю память
+[[maybe_unused]] static const lv_img_dsc_t *expand_bg(const lv_img_dsc_t &s) {
   const int W = s.header.w * 3, H = s.header.h * 3;
   uint16_t *buf = (uint16_t *)alloc_big((size_t)W * H * 2);
-  if (!buf) return;                     // нет памяти — останется однотонный фон
+  if (!buf) return nullptr;             // нет памяти — останется однотонный фон
   const uint16_t *src = (const uint16_t *)s.data;
   for (int y = 0; y < H; y++) {
     const uint16_t *row = src + (y / 3) * s.header.w;
     uint16_t *d = buf + y * W;
     for (int x = 0; x < W; x++) d[x] = row[x / 3];
   }
-  static lv_img_dsc_t dsc;
-  dsc.header.cf = LV_IMG_CF_TRUE_COLOR;
-  dsc.header.always_zero = 0;
-  dsc.header.reserved = 0;
-  dsc.header.w = W;
-  dsc.header.h = H;
-  dsc.data_size = (uint32_t)W * H * 2;
-  dsc.data = (const uint8_t *)buf;
+  lv_img_dsc_t *dsc = (lv_img_dsc_t *)calloc(1, sizeof(lv_img_dsc_t));
+  if (!dsc) return nullptr;
+  dsc->header.cf = LV_IMG_CF_TRUE_COLOR;
+  dsc->header.w = W;
+  dsc->header.h = H;
+  dsc->data_size = (uint32_t)W * H * 2;
+  dsc->data = (const uint8_t *)buf;
+  return dsc;
+}
+
+static void room_init(lv_obj_t *scr) {
+#ifdef HAVE_SPR_BG_ROOM
+  const lv_img_dsc_t *dsc = expand_bg(spr_bg_room);
+  if (!dsc) return;
+  const int W = dsc->header.w, H = dsc->header.h;
   lv_obj_t *img = lv_img_create(scr);
-  lv_img_set_src(img, &dsc);
+  lv_img_set_src(img, dsc);
   lv_obj_set_pos(img, (SCR_H - W) / 2, (SCR_H - H) / 2);   // 468 на экране 466: по 1 точке за край
   lv_obj_clear_flag(img, LV_OBJ_FLAG_CLICKABLE);
   room_fx_init(scr);
@@ -1053,6 +1060,7 @@ static void popup_open() {
   popShown = 0;
   popup_cells_show(0);
   lv_obj_move_foreground(popLayer);     // поверх всех значков, кнопок и надписей
+  if (curtain) lv_obj_move_foreground(curtain);
   lv_obj_clear_flag(popLayer, LV_OBJ_FLAG_HIDDEN);
   haptics_play(HAP_TICK);
   popup_start(false);
@@ -1155,6 +1163,7 @@ static void actions_open() {
   if (!actLayer || actions_open_now()) return;
   if (popLayer && !lv_obj_has_flag(popLayer, LV_OBJ_FLAG_HIDDEN)) return;   // открыто окно состояния
   lv_obj_move_foreground(actLayer);
+  if (curtain) lv_obj_move_foreground(curtain);   // волна перехода — всё равно поверх окна
   lv_obj_clear_flag(actLayer, LV_OBJ_FLAG_HIDDEN);
   haptics_play(HAP_TICK);
   actions_start(false);
@@ -1171,9 +1180,12 @@ static void actions_close_now() {                 // без анимации (н
   if (actLayer) lv_obj_add_flag(actLayer, LV_OBJ_FLAG_HIDDEN);
 }
 
+static void kitchen_open();
 static void actions_btn_cb(lv_event_t *e) {
   if (actTimer) return;                           // окно ещё вылетает/улетает
-  if ((Action)(intptr_t)lv_event_get_user_data(e) == A_PLAY) actions_close_now();   // игра — свой экран
+  const Action a = (Action)(intptr_t)lv_event_get_user_data(e);
+  if (a == A_FEED) { kitchen_open(); return; }    // еда — на кухню (окно закроется под волной)
+  if (a == A_PLAY) actions_close_now();           // игра — свой экран
   action_cb(e);
 }
 
@@ -1838,8 +1850,11 @@ static int   curFrame = 0;
 static bool  curUp = false;                          // true — волна уходит вверх (закрытие)
 static lv_timer_t *curTimer = nullptr;
 
+static lv_obj_t *curObj = nullptr;                   // на каком экране сейчас идёт волна
+static void (*curDone)() = nullptr;                  // что сделать, когда волна дошла до края
+
 static void curtain_draw_cb(lv_event_t *e) {
-  if (curY < 0) return;
+  if (curY < 0 || lv_event_get_target(e) != curObj) return;
   lv_draw_ctx_t *ctx = lv_event_get_draw_ctx(e);
   lv_draw_rect_dsc_t d;
   lv_draw_rect_dsc_init(&d);
@@ -1860,14 +1875,15 @@ static void curtain_draw_cb(lv_event_t *e) {
 // Там, где волна закрывает всё, LVGL не рисует комнату под ней
 static void curtain_cover_cb(lv_event_t *e) {
   const lv_area_t *a = lv_event_get_cover_area(e);
-  lv_event_set_cover_res(e, (curY >= 0 && a->y2 < curY - WAVE_A) ? LV_COVER_RES_COVER : LV_COVER_RES_NOT_COVER);
+  lv_event_set_cover_res(e, (curY >= 0 && lv_event_get_target(e) == curObj && a->y2 < curY - WAVE_A) ? LV_COVER_RES_COVER
+                                                                                                   : LV_COVER_RES_NOT_COVER);
 }
 
 static void curtain_set(int y) {
   const int lo = LV_MIN(y, curY), hi = LV_MAX(y, curY);
   curY = y;
   lv_area_t a = { 0, (lv_coord_t)LV_MAX(0, lo - WAVE_A - WAVE_STEP), SCR_H - 1, (lv_coord_t)LV_MIN(SCR_H - 1, hi + WAVE_A + WAVE_STEP) };
-  if (a.y1 <= a.y2) lv_obj_invalidate_area(curtain, &a);
+  if (a.y1 <= a.y2) lv_obj_invalidate_area(curObj, &a);
 }
 
 static void curtain_tick(lv_timer_t *) {
@@ -1881,22 +1897,42 @@ static void curtain_tick(lv_timer_t *) {
   lv_timer_del(curTimer);
   curTimer = nullptr;
   curY = -1;                                         // волна уже за краем: прятать объект не нужно (это перерисовало бы весь экран)
-  lv_obj_clear_flag(curtain, LV_OBJ_FLAG_CLICKABLE);
-  if (!curUp && lv_scr_act() == mainScr) {           // комната закрыта — показываем настройки
-    lv_obj_invalidate(setDraw);
-    lv_scr_load(setScr);
-  }
+  lv_obj_clear_flag(curObj, LV_OBJ_FLAG_CLICKABLE);
+  void (*done)() = curDone;
+  curDone = nullptr;
+  if (done) done();                                  // например: экран закрыт — показать следующий
 }
 
-static void curtain_start(bool up) {
+// Волна на объекте-занавесе obj (он лежит поверх всего на своём экране).
+// up = false: стекает сверху и закрывает экран; up = true: экран сразу закрыт, волна уходит вверх.
+static void curtain_start(lv_obj_t *obj, bool up, void (*done)()) {
   if (curTimer) return;
+  curObj = obj;
+  curDone = done;
   curUp = up;
   curFrame = 0;
   curY = up ? SCR_H + WAVE_A : -WAVE_A;
-  lv_obj_add_flag(curtain, LV_OBJ_FLAG_CLICKABLE);    // пока идёт — ловит касания, чтобы не нажать яйцо
-  if ((uint32_t)lv_obj_get_index(curtain) + 1 != lv_obj_get_child_cnt(mainScr)) lv_obj_move_foreground(curtain);   // на всякий случай
-  if (up) lv_obj_invalidate(curtain);                // закрытие: экран сразу целиком под волной
+  lv_obj_add_flag(obj, LV_OBJ_FLAG_CLICKABLE);       // пока идёт — ловит касания, чтобы не нажать яйцо
+  lv_obj_t *par = lv_obj_get_parent(obj);
+  if ((uint32_t)lv_obj_get_index(obj) + 1 != lv_obj_get_child_cnt(par)) lv_obj_move_foreground(obj);   // на всякий случай
+  if (up) lv_obj_invalidate(obj);                    // открытие экрана: он сразу целиком под волной
   curTimer = lv_timer_create(curtain_tick, CUR_FRAME_MS, NULL);
+}
+
+static lv_obj_t *make_curtain(lv_obj_t *scr) {
+  lv_obj_t *c = lv_obj_create(scr);
+  lv_obj_remove_style_all(c);
+  lv_obj_set_size(c, SCR_H, SCR_H);
+  lv_obj_clear_flag(c, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);   // пустой, пока волны нет
+  lv_obj_add_event_cb(c, curtain_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
+  lv_obj_add_event_cb(c, curtain_cover_cb, LV_EVENT_COVER_CHECK, NULL);
+  return c;
+}
+
+static void settings_show() {                        // комната закрыта волной — показываем настройки
+  if (lv_scr_act() != mainScr) return;
+  lv_obj_invalidate(setDraw);
+  lv_scr_load(setScr);
 }
 
 // Пока Wi-Fi включён: экран не гаснет (иначе плата уснёт и не примет прошивку), кнопка показывает состояние.
@@ -1920,7 +1956,7 @@ static void ota_watch(lv_timer_t *) {
 
 static void settings_close() {
   if (lv_scr_act() != setScr || curTimer || ota_state() == OTA_UPDATING) return;
-  curtain_start(true);                               // комната включается уже под волной (её почти не рисуем)
+  curtain_start(curtain, true, nullptr);             // комната включается уже под волной (её почти не рисуем)
   lv_scr_load(mainScr);
 }
 
@@ -1967,7 +2003,7 @@ static void settings_open() {
   if (popLayer && !lv_obj_has_flag(popLayer, LV_OBJ_FLAG_HIDDEN)) return;   // открыто окно состояния
   if (actions_open_now()) return;                                          // открыто окно действий
   haptics_play(HAP_TICK);
-  curtain_start(false);
+  curtain_start(curtain, false, settings_show);
 }
 
 static void settings_init() {
@@ -1989,13 +2025,215 @@ static void settings_init() {
     setBtn[b] = o;
   }
   lv_obj_add_event_cb(setScr, settings_gesture_cb, LV_EVENT_GESTURE, NULL);
-  curtain = lv_obj_create(mainScr);                  // волна перехода — поверх всего на главном экране
-  lv_obj_remove_style_all(curtain);
-  lv_obj_set_size(curtain, SCR_H, SCR_H);
-  lv_obj_clear_flag(curtain, LV_OBJ_FLAG_CLICKABLE); // пустой, пока волны нет (рисует только во время перехода)
-  lv_obj_add_event_cb(curtain, curtain_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
-  lv_obj_add_event_cb(curtain, curtain_cover_cb, LV_EVENT_COVER_CHECK, NULL);
+  curtain = make_curtain(mainScr);                  // волна перехода — поверх всего на главном экране
+  kitchen_init();
   hal_set_two_finger_swipe_cb(settings_open);
+}
+
+// ---- Кухня: локация еды (кнопка еды в окне действий) ----
+// Фон art/bg/bg_kitchen.png, стол art/kitchen/kit_table.png поверх яйца — яйцо сидит "за столом"
+// (tools/make_kitchen.py). На столе — еда, стрелками ◀ ▶ её листаем, нажатие на еду — покормить.
+// Пока еда не нарисована, на столе пиксельные заглушки (рисует код). Переход — та же тёмная волна.
+#define KIT_TABLE_X (45 * 3)                      // где стол (пиксели арта ×3), как в tools/make_kitchen.py
+#define KIT_TABLE_Y (98 * 3)
+#define KIT_EGG_TOP 149                           // верх картинки яйца: его низ прячется за столешницей
+#define KIT_FOOD_Y  336                           // низ еды на столе
+static lv_obj_t *kitScr = nullptr, *kitDraw, *kitEgg, *kitCurtain;
+enum KitBtn { KB_PREV, KB_NEXT, KB_FOOD, KB_BACK, KB_COUNT };
+static lv_obj_t *kitBtn[KB_COUNT];
+static const lv_area_t KIT_ZONE[KB_COUNT] = {
+  { 138, 300, 184, 350 },                         // ◀ на столе слева
+  { 282, 300, 328, 350 },                         // ▶ справа
+  { 190, 270, 276, 344 },                         // еда
+  { 207, 22, 259, 70 },                           // назад (крестик вверху)
+};
+static int kitFood = 0;
+
+// Заглушки еды: '#' — обводка, остальные буквы — цвета из палитры
+struct KitDish { const char *const *rows; const char *keys; const uint32_t *cols; };
+static const char *const KF_APPLE[] = { ".....#....", "....#gg...", "..##s#g#..", ".#rrrrrr#.", "#rwrrrrrr#", "#wrrrrrrr#",
+                                        "#rrrrrrrr#", "#rrrrrrrr#", ".#rrrrrr#.", "..##..##..", nullptr };
+static const char *const KF_COOKIE[] = { "...######...", ".##cccccc##.", "#ccdcccccdc#", "#cccccdcccc#", "#cdcccccccc#",
+                                         "#cccccccdcc#", ".##ccdccc##.", "...######...", nullptr };
+static const char *const KF_CAKE2[] = { "....#.....", "....y.....", "...#w#....", ".########.", "#pwpwpwpw#", "#wwwwwwww#",
+                                        "#cccccccc#", "#wwwwwwww#", "#cccccccc#", ".########.", nullptr };
+static const uint32_t KC_APPLE[] = { 0x3B3254, 0xE8505B, 0xFFF4F4, 0x7BC043, 0x8B5A2B };
+static const uint32_t KC_COOKIE[] = { 0x3B3254, 0xE3A75A, 0x6B3F2A };
+static const uint32_t KC_CAKE[] = { 0x3B3254, 0xFF9EB5, 0xFFFFFF, 0xF2C46B, 0xFFE08A };
+static const KitDish KIT_DISHES[] = {
+  { KF_APPLE, "#rwgs", KC_APPLE },
+  { KF_COOKIE, "#cd", KC_COOKIE },
+  { KF_CAKE2, "#pwcy", KC_CAKE },
+};
+#define KIT_DISH_N ((int)(sizeof(KIT_DISHES) / sizeof(KIT_DISHES[0])))
+static const char *const KIT_ARROW_L[] = { "...#", "..##", ".###", "####", ".###", "..##", "...#", nullptr };
+static const char *const KIT_ARROW_R[] = { "#...", "##..", "###.", "####", "###.", "##..", "#...", nullptr };
+
+// рисунок из нескольких цветов: для каждой буквы — свой проход (подряд идущие клетки — одним прямоугольником)
+static void kit_stamp(lv_draw_ctx_t *ctx, const KitDish &dsh, int cx, int bottom, int u) {
+  const int h = pat_rows(dsh.rows), w = (int)strlen(dsh.rows[0]);
+  const int x0 = cx - w * u / 2, y0 = bottom - h * u;
+  lv_draw_rect_dsc_t d;
+  lv_draw_rect_dsc_init(&d);
+  for (int k = 0; dsh.keys[k]; k++) {
+    d.bg_color = lv_color_hex(dsh.cols[k]);
+    for (int j = 0; j < h; j++)
+      for (int i = 0; dsh.rows[j][i];) {
+        if (dsh.rows[j][i] != dsh.keys[k]) { i++; continue; }
+        int e = i;
+        while (dsh.rows[j][e] == dsh.keys[k]) e++;
+        lv_area_t a = { (lv_coord_t)(x0 + i * u), (lv_coord_t)(y0 + j * u), (lv_coord_t)(x0 + e * u - 1), (lv_coord_t)(y0 + (j + 1) * u - 1) };
+        lv_draw_rect(ctx, &d, &a);
+        i = e;
+      }
+  }
+}
+
+static bool kit_pressed(int b) { return kitBtn[b] && lv_obj_has_state(kitBtn[b], LV_STATE_PRESSED); }
+
+static void kit_draw_cb(lv_event_t *e) {
+  lv_draw_ctx_t *ctx = lv_event_get_draw_ctx(e);
+  // еда (нажатая — чуть "вдавливается")
+  kit_stamp(ctx, KIT_DISHES[kitFood], 233, KIT_FOOD_Y + (kit_pressed(KB_FOOD) ? 3 : 0), kit_pressed(KB_FOOD) ? 4 : 5);
+  // стрелки
+  for (int b = KB_PREV; b <= KB_NEXT; b++) {
+    const lv_area_t &z = KIT_ZONE[b];
+    const int dy = kit_pressed(b) ? 3 : 0;
+    set_pat(ctx, b == KB_PREV ? KIT_ARROW_L : KIT_ARROW_R, (z.x1 + z.x2) / 2 + 3, (z.y1 + z.y2) / 2 + 3 + dy, 5, 0x7A3E1C);   // тень
+    set_pat(ctx, b == KB_PREV ? KIT_ARROW_L : KIT_ARROW_R, (z.x1 + z.x2) / 2, (z.y1 + z.y2) / 2 + dy, 5,
+            kit_pressed(b) ? SET_ACCENT : 0xFEF6ED);
+  }
+  // точки страниц на скатерти
+  for (int i = 0; i < KIT_DISH_N; i++) {
+    const int x = 233 + (i - (KIT_DISH_N - 1) / 2) * 12 - 3;
+    set_fill(ctx, x, 352, x + 5, 357, i == kitFood ? SET_ACCENT : 0xFEF6ED);
+  }
+  // назад: светлая плашка с крестиком, как у окон
+  const lv_area_t &z = KIT_ZONE[KB_BACK];
+  const int dy = kit_pressed(KB_BACK) ? 3 : 0;
+  if (!dy) set_fill(ctx, z.x1 + 3, z.y2 - 2, z.x2 - 3, z.y2, 0x3B3254);
+  set_fill(ctx, z.x1 + 3, z.y1 + dy, z.x2 - 3, z.y2 - 3 + dy, 0x3B3254);
+  set_fill(ctx, z.x1, z.y1 + 3 + dy, z.x2, z.y2 - 6 + dy, 0x3B3254);
+  set_fill(ctx, z.x1 + 3, z.y1 + 3 + dy, z.x2 - 3, z.y2 - 6 + dy, 0xFEF6ED);
+  set_pat(ctx, SET_CROSS, (z.x1 + z.x2) / 2, (z.y1 + z.y2) / 2 - 1 + dy, 5, 0x3B3254);
+}
+
+static void kit_anim_ty(void *o, int32_t v) { lv_obj_set_style_translate_y((lv_obj_t *)o, v, 0); }
+static void kit_anim_tx(void *o, int32_t v) { lv_obj_set_style_translate_x((lv_obj_t *)o, v, 0); }
+
+static void kit_egg_react(bool ok) {
+  lv_anim_t a;
+  lv_anim_init(&a);
+  lv_anim_set_var(&a, kitEgg);
+  if (ok) {                                       // ням — подпрыгнул (шаг 3 точки = 1 пиксель арта)
+    lv_anim_set_exec_cb(&a, kit_anim_ty);
+    lv_anim_set_values(&a, 0, -24);
+    lv_anim_set_time(&a, 160);
+    lv_anim_set_playback_time(&a, 200);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+  } else {                                        // не хочет — помотал "головой"
+    lv_anim_set_exec_cb(&a, kit_anim_tx);
+    lv_anim_set_values(&a, -9, 9);
+    lv_anim_set_time(&a, 70);
+    lv_anim_set_playback_time(&a, 70);
+    lv_anim_set_repeat_count(&a, 2);
+  }
+  lv_anim_set_ready_cb(&a, [](lv_anim_t *an) {
+    lv_obj_set_style_translate_x((lv_obj_t *)an->var, 0, 0);
+    lv_obj_set_style_translate_y((lv_obj_t *)an->var, 0, 0);
+  });
+  lv_anim_start(&a);
+}
+
+static void kitchen_back();
+
+static void kit_btn_cb(lv_event_t *e) {
+  const int b = (int)(intptr_t)lv_event_get_user_data(e);
+  const lv_event_code_t code = lv_event_get_code(e);
+  if (code == LV_EVENT_PRESSED || code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+    if (code == LV_EVENT_PRESSED) haptics_play(HAP_TICK);
+    lv_obj_invalidate_area(kitDraw, &KIT_ZONE[b]);
+    if (b == KB_FOOD) {                           // еда "вдавливается" чуть шире своей зоны
+      lv_area_t a = KIT_ZONE[b];
+      lv_area_increase(&a, 12, 12);
+      lv_obj_invalidate_area(kitDraw, &a);
+    }
+    return;
+  }
+  if (code != LV_EVENT_CLICKED || curTimer) return;
+  switch (b) {
+    case KB_PREV: kitFood = (kitFood + KIT_DISH_N - 1) % KIT_DISH_N; break;
+    case KB_NEXT: kitFood = (kitFood + 1) % KIT_DISH_N; break;
+    case KB_FOOD: {
+      const PetResult r = pet->feed();
+      if (r == RES_OK) { audio_play(SFX_EAT); haptics_play(HAP_EAT); }
+      else { audio_play(SFX_NO); haptics_play(HAP_NO); }
+      kit_egg_react(r == RES_OK);
+      curMood = -1;
+      ui_update(hal_now());
+      return;
+    }
+    case KB_BACK: kitchen_back(); return;
+  }
+  lv_area_t a = { 150, 250, 316, 362 };           // еда и точки страниц
+  lv_obj_invalidate_area(kitDraw, &a);
+}
+
+static void kitchen_shown() {                     // комната закрыта волной — включаем кухню, волна уходит вверх
+  actions_close_now();
+  lv_scr_load(kitScr);
+  curtain_start(kitCurtain, true, nullptr);
+}
+static void room_shown() {
+  lv_scr_load(mainScr);
+  curtain_start(curtain, true, nullptr);
+}
+
+static void kitchen_open() {
+  if (!kitScr || curTimer || lv_scr_act() != mainScr) return;
+  curtain_start(curtain, false, kitchen_shown);
+}
+static void kitchen_back() {
+  if (curTimer || lv_scr_act() != kitScr) return;
+  curtain_start(kitCurtain, false, room_shown);
+}
+
+static void kitchen_init() {
+#if defined(HAVE_SPR_BG_KITCHEN) && defined(HAVE_SPR_KIT_TABLE)
+  kitScr = lv_obj_create(NULL);
+  lv_obj_set_style_bg_color(kitScr, C_BG, 0);
+  lv_obj_clear_flag(kitScr, LV_OBJ_FLAG_SCROLLABLE);
+  const lv_img_dsc_t *bg = expand_bg(spr_bg_kitchen);
+  if (bg) {
+    lv_obj_t *img = lv_img_create(kitScr);
+    lv_img_set_src(img, bg);
+    lv_obj_set_pos(img, (SCR_H - (int)bg->header.w) / 2, (SCR_H - (int)bg->header.h) / 2);
+    lv_obj_clear_flag(img, LV_OBJ_FLAG_CLICKABLE);
+  }
+  kitEgg = lv_img_create(kitScr);                 // яйцо — между фоном и столом
+  lv_img_set_src(kitEgg, &spr_egg_idle_0);
+  lv_obj_set_pos(kitEgg, (SCR_H - (int)spr_egg_idle_0.header.w) / 2, KIT_EGG_TOP);
+  lv_obj_clear_flag(kitEgg, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_t *table = lv_img_create(kitScr);
+  lv_img_set_src(table, &spr_kit_table);
+  lv_obj_set_pos(table, KIT_TABLE_X, KIT_TABLE_Y);
+  lv_obj_clear_flag(table, LV_OBJ_FLAG_CLICKABLE);
+  kitDraw = lv_obj_create(kitScr);                // еда, стрелки, точки, крестик
+  lv_obj_remove_style_all(kitDraw);
+  lv_obj_set_size(kitDraw, SCR_H, SCR_H);
+  lv_obj_clear_flag(kitDraw, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_event_cb(kitDraw, kit_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
+  for (int b = 0; b < KB_COUNT; b++) {
+    const lv_area_t &z = KIT_ZONE[b];
+    lv_obj_t *o = lv_obj_create(kitScr);
+    lv_obj_remove_style_all(o);
+    lv_obj_set_pos(o, z.x1, z.y1);
+    lv_obj_set_size(o, z.x2 - z.x1 + 1, z.y2 - z.y1 + 1);
+    lv_obj_add_event_cb(o, kit_btn_cb, LV_EVENT_ALL, (void *)(intptr_t)b);
+    kitBtn[b] = o;
+  }
+  kitCurtain = make_curtain(kitScr);              // последним — поверх всего
+#endif
 }
 
 static void aod_update(uint32_t now) {
