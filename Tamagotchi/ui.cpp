@@ -2099,8 +2099,8 @@ static const lv_area_t KIT_ZONE[KB_COUNT] = {     // кнопки 44×44 (22×22
   { 110, 304, 153, 347 },                         // ◀ у левого края стола
   { 313, 304, 356, 347 },                         // ▶ у правого
   { 190, 270, 276, 344 },                         // еда
-  { 177, 24, 288, 67 },                           // EAT — накормить выбранным (вверху)
-  { 177, 74, 288, 117 },                          // CANCEL — назад в комнату (под EAT)
+  { 163, 22, 302, 69 },                           // EAT — накормить выбранным (вверху; 70×24 пикселя арта ×2)
+  { 163, 76, 302, 123 },                          // CANCEL — назад в комнату (под EAT)
 };
 static int kitFood = 0;
 
@@ -2129,8 +2129,6 @@ static const char *const KIT_ARROW_R[] = { "###....", ".###...", "..###..", "...
 #define POPBTN_INK  0x3B3254                      // цвета крестика окон (art/ui/ui_popup_*.png)
 #define POPBTN_FILL 0xFEF6ED
 #define POPBTN_U    2                             // окна увеличены ×2 — кнопки тоже
-#define CANCEL_FILL 0xF9C3CD                      // CANCEL — пыльно-розовая, из той же гаммы, что сердечки настроек
-#define CANCEL_PRESS 0xC4506E                     // надпись нажатой CANCEL (розовая на розовом не видна)
 #define POPBTN_TEXT_U 4                           // буквы 3×5 по 2 пикселя арта
 
 // Кнопка как крестик на окнах: светлый квадрат со скруглёнными углами, тёмная обводка в 2 пикселя.
@@ -2154,6 +2152,45 @@ static void popbtn_draw(lv_draw_ctx_t *ctx, const lv_area_t &z, const char *cons
   const uint32_t col = pressed ? pressCol : POPBTN_INK;
   if (text) ck_small_text(ctx, text, (z.x1 + z.x2 + 1) / 2, (z.y1 + z.y2 + 1) / 2 - 5 * POPBTN_TEXT_U / 2, POPBTN_TEXT_U, col);
   else set_pat(ctx, glyph, (z.x1 + z.x2 + 1) / 2, (z.y1 + z.y2 + 1) / 2, u, col);
+}
+
+// "Объёмная" кнопка с надписью: внизу тёмная ступенька-тень, сверху блик, снизу внутри полоса потемнее,
+// слева значок. Нажатая — проваливается на 2 пикселя арта и теряет тень. Всё прямоугольниками по сетке ×2.
+struct TagBtn { const char *const *icon; const char *text; uint32_t fill, shade, iconCol, pressCol; };
+static const char *const ICON_FORK[] = { "#.#.#", "#.#.#", ".###.", "..#..", "..#..", nullptr };
+static const char *const ICON_BACK[] = { "#...#", ".#.#.", "..#..", ".#.#.", "#...#", nullptr };
+static const TagBtn TAG_EAT    = { ICON_FORK, "EAT",    0xFEF6ED, 0xF0D9BF, 0xE0864A, 0xE0864A };
+static const TagBtn TAG_CANCEL = { ICON_BACK, "CANCEL", 0xF9C3CD, 0xE9A0B1, 0xC4506E, 0xC4506E };
+
+static void tagbtn_draw(lv_draw_ctx_t *ctx, const lv_area_t &z, const TagBtn &t, bool pressed) {
+  const int u = POPBTN_U, D = 2;                  // D — высота тени-ступеньки (пиксели арта)
+  const int W = (z.x2 - z.x1 + 1) / u, H = (z.y2 - z.y1 + 1) / u - D;
+  const int x0 = z.x1, y0 = z.y1 + (pressed ? D : 0) * u;
+  static const int8_t INSET[] = { 3, 1, 1 };      // скругление углов
+  auto inset = [&](int k) { return k < 3 ? INSET[k] : 0; };
+  if (!pressed)                                   // тень: тот же силуэт, сдвинутый вниз
+    for (int j = H - 3; j < H + D; j++) {
+      const int k = LV_MIN(3, H + D - 1 - j);
+      set_fill(ctx, x0 + inset(k) * u, z.y1 + j * u, x0 + (W - inset(k)) * u - 1, z.y1 + (j + 1) * u - 1, POPBTN_INK);
+    }
+  for (int j = 0; j < H; j++) {
+    const int k = LV_MIN(j, H - 1 - j), in = inset(k);
+    const int xa = x0 + in * u, xb = x0 + (W - in) * u - 1, y = y0 + j * u;
+    if (k < 2) { set_fill(ctx, xa, y, xb, y + u - 1, POPBTN_INK); continue; }
+    set_fill(ctx, xa, y, xa + 2 * u - 1, y + u - 1, POPBTN_INK);
+    set_fill(ctx, xb - 2 * u + 1, y, xb, y + u - 1, POPBTN_INK);
+    uint32_t c = t.fill;
+    if (j == 2) c = 0xFFFFFF;                     // блик сверху
+    else if (j >= H - 4) c = t.shade;             // низ потемнее
+    set_fill(ctx, xa + 2 * u, y, xb - 2 * u, y + u - 1, c);
+  }
+  set_fill(ctx, x0 + 3 * u, y0 + 3 * u, x0 + 4 * u - 1, y0 + 4 * u - 1, 0xFFFFFF);   // искорка в углу
+  // значок + надпись по центру (клетка букв = 2 пикселя арта)
+  const int cu = POPBTN_TEXT_U, tw = ck_small_w(t.text), total = 5 + 2 + tw;
+  const int cx = (z.x1 + z.x2 + 1) / 2, cy = y0 + (H - 1) * u / 2;
+  const int lx = cx - total * cu / 2, ty = cy - 5 * cu / 2;
+  ck_cells(ctx, t.icon, 5, lx, ty, cu, t.iconCol);
+  ck_small_text(ctx, t.text, lx + 7 * cu + tw * cu / 2, ty, cu, pressed ? t.pressCol : POPBTN_INK);
 }
 
 // рисунок из нескольких цветов: для каждой буквы — свой проход (подряд идущие клетки — одним прямоугольником)
@@ -2186,8 +2223,8 @@ static void kit_draw_cb(lv_event_t *e) {
   popbtn_draw(ctx, KIT_ZONE[KB_PREV], KIT_ARROW_L, kit_pressed(KB_PREV));
   popbtn_draw(ctx, KIT_ZONE[KB_NEXT], KIT_ARROW_R, kit_pressed(KB_NEXT));
   // вверху: EAT и CANCEL (вместо крестика)
-  popbtn_draw(ctx, KIT_ZONE[KB_EAT], nullptr, kit_pressed(KB_EAT), "EAT");
-  popbtn_draw(ctx, KIT_ZONE[KB_BACK], nullptr, kit_pressed(KB_BACK), "CANCEL", CANCEL_FILL, CANCEL_PRESS);
+  tagbtn_draw(ctx, KIT_ZONE[KB_EAT], TAG_EAT, kit_pressed(KB_EAT));
+  tagbtn_draw(ctx, KIT_ZONE[KB_BACK], TAG_CANCEL, kit_pressed(KB_BACK));
 }
 
 static void kit_anim_ty(void *o, int32_t v) { lv_obj_set_style_translate_y((lv_obj_t *)o, v, 0); }
