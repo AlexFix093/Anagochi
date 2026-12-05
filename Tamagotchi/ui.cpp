@@ -2042,8 +2042,8 @@ static lv_obj_t *kitScr = nullptr, *kitDraw, *kitEgg, *kitCurtain;
 enum KitBtn { KB_PREV, KB_NEXT, KB_FOOD, KB_BACK, KB_COUNT };
 static lv_obj_t *kitBtn[KB_COUNT];
 static const lv_area_t KIT_ZONE[KB_COUNT] = {     // кнопки 44×44 (22×22 пикселя арта ×2, как крестик окон)
-  { 140, 304, 183, 347 },                         // ◀ на столе слева
-  { 283, 304, 326, 347 },                         // ▶ справа
+  { 110, 304, 153, 347 },                         // ◀ у левого края стола
+  { 313, 304, 356, 347 },                         // ▶ у правого
   { 190, 270, 276, 344 },                         // еда
   { 211, 24, 254, 67 },                           // назад (крестик вверху)
 };
@@ -2124,11 +2124,6 @@ static void kit_draw_cb(lv_event_t *e) {
   // стрелки
   popbtn_draw(ctx, KIT_ZONE[KB_PREV], KIT_ARROW_L, kit_pressed(KB_PREV));
   popbtn_draw(ctx, KIT_ZONE[KB_NEXT], KIT_ARROW_R, kit_pressed(KB_NEXT));
-  // точки страниц на скатерти
-  for (int i = 0; i < KIT_DISH_N; i++) {
-    const int x = 233 + (i - (KIT_DISH_N - 1) / 2) * 12 - 3;
-    set_fill(ctx, x, 352, x + 5, 357, i == kitFood ? SET_ACCENT : 0xFEF6ED);
-  }
   // назад — крестик, как у окон
   popbtn_draw(ctx, KIT_ZONE[KB_BACK], KIT_CROSS, kit_pressed(KB_BACK));
 }
@@ -2190,7 +2185,7 @@ static void kit_btn_cb(lv_event_t *e) {
     }
     case KB_BACK: kitchen_back(); return;
   }
-  lv_area_t a = { 150, 250, 316, 362 };           // еда и точки страниц
+  lv_area_t a = { 170, 250, 296, 350 };           // еда
   lv_obj_invalidate_area(kitDraw, &a);
 }
 
