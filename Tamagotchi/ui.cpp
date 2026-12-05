@@ -2092,8 +2092,8 @@ static void settings_init() {
 #define KIT_TABLE_Y (98 * 3)
 #define KIT_EGG_TOP 149                           // верх картинки яйца: его низ прячется за столешницей
 #define KIT_FOOD_Y  336                           // низ еды на столе
-#ifndef KIT_BTNS_TOP
-#define KIT_BTNS_TOP 1                            // 1 — EAT/CANCEL вверху, 0 — внизу
+#ifndef KIT_BTNS_LAYOUT
+#define KIT_BTNS_LAYOUT 0                         // EAT/CANCEL: 0 — вверху столбиком, 1 — внизу столбиком, 2 — внизу в ряд
 #endif
 static lv_obj_t *kitScr = nullptr, *kitDraw, *kitEgg, *kitCurtain;
 enum KitBtn { KB_PREV, KB_NEXT, KB_FOOD, KB_EAT, KB_BACK, KB_COUNT };
@@ -2102,12 +2102,15 @@ static const lv_area_t KIT_ZONE[KB_COUNT] = {     // кнопки 44×44 (22×22
   { 110, 304, 153, 347 },                         // ◀ у левого края стола
   { 313, 304, 356, 347 },                         // ▶ у правого
   { 190, 270, 276, 344 },                         // еда
-#if KIT_BTNS_TOP                                  // EAT и CANCEL — картинки 88×50 (art/kitchen/kbtn_*.png ×2), друг под другом
+#if KIT_BTNS_LAYOUT == 0                          // EAT и CANCEL — картинки 88×50 (art/kitchen/kbtn_*.png ×2)
   { 189, 20, 276, 69 },                           // EAT — накормить выбранным (вверху)
   { 189, 74, 276, 123 },                          // CANCEL — назад в комнату (под EAT)
-#else
+#elif KIT_BTNS_LAYOUT == 1
   { 189, 352, 276, 401 },                         // EAT — внизу, под едой
   { 189, 406, 276, 455 },                         // CANCEL — под EAT
+#else
+  { 137, 382, 224, 431 },                         // EAT — внизу слева
+  { 242, 382, 329, 431 },                         // CANCEL — внизу справа
 #endif
 };
 static int kitFood = 0;
